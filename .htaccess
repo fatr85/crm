@@ -1,0 +1,21 @@
+Options -Indexes
+
+<IfModule mod_authz_core.c>
+    <FilesMatch "^(\.env|\.env\.|composer\.(json|lock)|artisan|installed\.lock)$">
+        Require all denied
+    </FilesMatch>
+</IfModule>
+<IfModule !mod_authz_core.c>
+    <FilesMatch "^(\.env|\.env\.|composer\.(json|lock)|artisan|installed\.lock)$">
+        Order Allow,Deny
+        Deny from all
+    </FilesMatch>
+</IfModule>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^(\.env|\.env\.|storage|vendor|bootstrap|database|docs|tests)(/|$) - [F,L]
+    RewriteRule ^$ public/index.php [L]
+    RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>

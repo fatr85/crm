@@ -1,0 +1,26 @@
+<?php
+
+use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Configuration\Exceptions;
+use Illuminate\Foundation\Configuration\Middleware;
+
+return Application::configure(basePath: dirname(__DIR__))
+    ->withRouting(
+        web: __DIR__.'/../routes/web.php',
+        commands: __DIR__.'/../routes/console.php',
+        api: __DIR__.'/../routes/api.php',
+        health: '/up',
+    )
+    ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->alias([
+            'active' => \App\Http\Middleware\EnsureUserIsActive::class,
+            'permission' => \App\Http\Middleware\CheckPermission::class,
+            'session.version' => \App\Http\Middleware\EnsureCurrentSession::class,
+            'installer' => \App\Http\Middleware\EnsureInstallerIsUnlocked::class,
+        ]);
+        $middleware->prependToGroup('web', \App\Http\Middleware\ApplySettings::class);
+        $middleware->appendToGroup('web', \App\Http\Middleware\SecurityHeaders::class);
+    })
+    ->withExceptions(function (Exceptions $exceptions): void {
+        //
+    })->create();

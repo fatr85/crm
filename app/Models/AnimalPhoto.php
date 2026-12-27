@@ -1,0 +1,16 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class AnimalPhoto extends Model
+{
+    protected $fillable = ['animal_id', 'path', 'original_name', 'mime_type', 'size', 'created_by'];
+
+    public function animal(): BelongsTo
+    {
+        return $this->belongsTo(Animal::class);
+    }
+}
