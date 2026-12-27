@@ -1,0 +1,15 @@
+# Runtime data (never commit)
+data/
+*.db
+*.db-shm
+*.db-wal
+backups/
+uploads/
+.env
+
+# Tooling / OS
+node_modules/
+coverage/
+.DS_Store
+*.log
+arena-deploy/

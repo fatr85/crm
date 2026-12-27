@@ -13,3 +13,22 @@
 
 ## فرض‌های پیش‌فرض
 تک‌کلینیکی با مسیر توسعه `clinic_id`؛ ربات Telegram با Adapter قابل تعویض Bale؛ ویزیت ۳۰ دقیقه، استراحت ۵ دقیقه، سقف حیوان ویزیت‌نشده ۳، رزرو روزانه ۲ و هفتگی ۵، مهلت لغو ۲ ساعت.
+
+## ADR-002 — جایگزینی Laravel با Node.js + node:sqlite (جایگزین ADR-000)
+- تاریخ: 2026-12-27 | وضعیت: پذیرفته‌شده توسط مالک محصول (تأیید در گفتگو)
+- زمینه: محیط اجرای این عامل PHP/Composer/MySQL ندارد؛ بدون اجرای واقعی نمی‌توان شواهد تست ارائه داد. Node.js 22.5+ شامل `node:sqlite` است.
+- انتخاب: Node.js (>=22.5) بدون وابستگی runtime، پایگاه داده SQLite از طریق `node:sqlite`، HTTP با ماژول `http`، Jalali و RBAC سفارشی، migrationهای SQL نسخه‌دار با checksum.
+- دلیل: تست واقعی در محیط، بدون npm dependency در زمان نصب، و امکان نصب cPanel با «Setup Node.js App» بدون SSH (در صورت پشتیبانی هاست).
+- ریسک‌ها: `node:sqlite` هنوز Experimental است؛ نسخه Node هاست باید ≥22.5 باشد (در فاز ۸ راستی‌آزمایی شود). اگر هاست Node یا `node:sqlite` ندارد، باید ADR جدید برای PHP ثبت شود.
+- پیامد: ADR-000 (Laravel) منسوخ است.
+
+## ADR-003 — تاریخ و منطقه زمانی در پیاده‌سازی
+- زمان‌ها در DB به‌صورت INTEGER epoch میلی‌ثانیه UTC ذخیره می‌شوند (مقایسه ساده و بدون ابهام).
+- تبدیل شمسی/میلادی و منطقه زمانی در `src/core/jalali.js` با Intl (DST-aware) انجام می‌شود. تست‌ها در `tests/unit/jalali.test.js`.
+
+## ADR-004 — ضدهم‌پوشانی رزرو در سطح پایگاه داده
+- تریگرهای `trg_appt_no_overlap_insert/update` در migration 0001: بازه `[starts_at, blocked_until)` (شامل استراحت پزشک) نباید با نوبت فعال دیگر همان پزشک هم‌پوشان باشد. نوبت‌های لغوشده/عدم حضور آزاد هستند.
+- تست: `tests/integration/db-constraints.test.js`.
+
+## ADR-005 — لاگ ممیزی append-only در DB
+- تریگرهای BEFORE UPDATE/DELETE روی `audit_logs` تغییر و حذف را رد می‌کنند. سیاست نگهداری در تنظیمات (`retention.audit_days`) ثبت شده و اجرای آرشیو در فاز ۷ است.
