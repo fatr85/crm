@@ -111,6 +111,7 @@ export const PERMISSIONS = {
     'appointments.view.own', 'appointments.create', 'appointments.confirm', 'appointments.complete',
     'appointments.cancel', 'animals.view.assigned', 'animals.view.own_appointments',
     'medical.create', 'medical.view.assigned', 'customers.view.assigned', 'audit.view.own',
+    'crm.view', 'tasks.own',
   ],
   customer: [
     'customer.dashboard', 'customer.animals.manage', 'customer.calendar', 'appointments.book',
@@ -118,6 +119,7 @@ export const PERMISSIONS = {
   ],
   receptionist: [
     'customers.manage', 'animals.manage', 'appointments.create', 'appointments.view.all', 'appointments.cancel',
+    'crm.view', 'crm.manage', 'tasks.own',
   ],
 };
 export function hasPerm(user, perm) {

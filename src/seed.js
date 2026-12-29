@@ -11,6 +11,21 @@ export const DEMO_USERS = [
   { role: 'receptionist', name: 'نگار پذیرش', email: 'reception@clinic.local', password: 'reception123' },
 ];
 
+export function createDemoUsers(db) {
+  const ids = {};
+  for (const u of DEMO_USERS) {
+    const ex = db.prepare('SELECT id FROM users WHERE email=?').get(u.email);
+    if (ex) { ids[u.email] = ex.id; continue; }
+    const info = db.prepare('INSERT INTO users(role,name,email,phone,password_hash) VALUES(?,?,?,?,?)')
+      .run(u.role, u.name, u.email, u.phone || '', hashPassword(u.password));
+    const id = Number(info.lastInsertRowid);
+    if (u.role === 'doctor') db.prepare('INSERT OR IGNORE INTO doctor_profiles(user_id,specialty) VALUES(?,?)').run(id, u.specialty || '');
+    if (u.role === 'customer') db.prepare('INSERT OR IGNORE INTO customer_profiles(user_id) VALUES(?)').run(id);
+    ids[u.email] = id;
+  }
+  return ids;
+}
+
 export function seedDemo(db, { clinicName, adminEmail, adminName, adminPassword } = {}) {
   const mkUser = (u) => {
     const ex = db.prepare('SELECT id FROM users WHERE email=?').get(u.email);

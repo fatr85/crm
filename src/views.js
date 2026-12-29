@@ -2,7 +2,6 @@ import { esc } from './util.js';
 import { statusBadge, animalBadge, emptyState, field, input, textarea, select, csrfField, chartBars } from './ui.js';
 import { fmtJalali, digits, jalaliInputValue, WEEKDAY_NAMES_FA, tehranParts } from './time.js';
 import { JALALI_MONTH_NAMES, jalaliMonthLength } from './jalali.js';
-import { EVENT_OPTIONS, ACTION_OPTIONS, CONDITION_OPTIONS } from './workflows.js';
 
 const apptTitle = (a) => `${a.animal_name || ''} — ${a.reason || 'ویزیت'}`;
 
@@ -449,7 +448,9 @@ export function myAuditPage({ logs }) {
 }
 
 // ---------- تنظیمات / بکاپ ----------
-export function settingsPage({ csrf, s, maskedToken, holidays = [], doctors = [], error = '' }) {
+const CRM_CURRENCIES = { IRT: 'تومان (IRT)', IRR: 'ریال (IRR)', USD: 'دلار (USD)', EUR: 'یورو (EUR)' };
+
+export function settingsPage({ csrf, s, maskedToken, holidays = [], doctors = [], pipelines = [], error = '' }) {
   const num = (name, v, attrs = '') => input(name, v ?? '', `type="number" ${attrs}`);
   return `${error ? `<div class="alert alert-err" role="alert">${esc(error)}</div>` : ''}
   <form method="post" action="/admin/settings" enctype="multipart/form-data">${csrfField(csrf)}
@@ -479,6 +480,16 @@ export function settingsPage({ csrf, s, maskedToken, holidays = [], doctors = []
     ${field('حداکثر تلاش ناموفق ورود', num('max_failed_logins', s.max_failed_logins))}
     ${field('مدت قفل حساب (دقیقه)', num('lockout_minutes', s.lockout_minutes))}
   </div></div>
+  <div class="card"><h2 class="section">📈 CRM و اتوماسیون</h2><div class="formgrid">
+    ${field('واحد پول', select('crm_currency', Object.entries(CRM_CURRENCIES).map(([k, v]) => ({ value: k, label: v })), s.crm_currency || 'IRT'))}
+    ${field('برچسب نمایشی پول', input('crm_currency_label', s.crm_currency_label || '', 'maxlength="20"'))}
+    ${field('قیف پیش‌فرض', select('crm_default_pipeline', [{ value: '', label: '— خودکار —' }, ...pipelines.map(p => ({ value: p.id, label: p.name }))], s.crm_default_pipeline || ''))}
+    ${field('پنجره هشدار انقضای بیمه/شناسنامه (روز)', `<input type="number" name="insurance_remind_days" min="0" max="365" value="${esc(s.insurance_remind_days || '30')}">`, 'Cron روزانه مدارکی را که تا این تعداد روز منقضی می‌شوند هشدار می‌دهد')}
+  </div>
+  <label style="font-weight:400;display:block;margin-top:8px"><input type="checkbox" name="crm_workflows_enabled" value="1" ${s.crm_workflows_enabled === '1' ? 'checked' : ''} style="width:auto"> موتور اتوماسیون فعال باشد (خاموش‌کردن، اجرای همه ورک‌فلوها را متوقف می‌کند)</label>
+  <label style="font-weight:400;display:block;margin-top:6px"><input type="checkbox" name="crm_auto_contact" value="1" ${s.crm_auto_contact === '1' ? 'checked' : ''} style="width:auto"> با ثبت هر مشتری کلینیک، مخاطب CRM به‌صورت خودکار ساخته و پیوند شود</label>
+  <p class="hint">مشتریان قدیمی را می‌توانید از صفحه «مخاطبین» با دکمه «وارد کردن مشتریان کلینیک» یک‌جا اضافه کنید.</p>
+  </div>
   <div class="card"><h2 class="section">🤖 بکاپ و پیام‌رسان</h2>
   <label style="font-weight:400"><input type="checkbox" name="backup_enabled" value="1" ${s.backup_enabled === '1' ? 'checked' : ''} style="width:auto"> بکاپ روزانه خودکار فعال باشد</label>
   <div class="formgrid" style="margin-top:10px">
@@ -590,149 +601,6 @@ export { apptTitle };
 // ---------- ویزارد نصب چندمرحله‌ای ----------
 // مراحل: ۱) بررسی پیش‌نیازها ۲) کلینیک و مدیر ۳) تنظیمات نوبت‌دهی ۴) داده نمونه و تأیید
 // بدون JavaScript همه مراحل نمایش داده می‌شوند (fallback)؛ با JavaScript یک مرحله در هر زمان.
-export function installWizard({ settings, checks = [], error = '', values = {}, step = 1 }) {
-  const v = (k, d = '') => esc(values[k] ?? d);
-  const criticalFail = checks.some(c => !c.ok);
-  const STEPS = ['بررسی پیش‌نیازها', 'کلینیک و مدیر', 'تنظیمات نوبت‌دهی', 'داده نمونه و تأیید'];
-  const current = Math.min(Math.max(Number(step) || 1, 1), STEPS.length);
-  const checkRows = checks.map(c => `<tr><td>${c.ok ? (c.warn ? '⚠️' : '✅') : '❌'}</td><td>${esc(c.label)}</td><td class="hint">${esc(c.detail)}</td></tr>`).join('');
-  const numField = (name, label, val, min, max, hint = '') => `<div class="fld"><label>${esc(label)}</label><input type="number" name="${name}" value="${v(name, val)}" min="${min}" max="${max}" required>${hint ? `<small class="hint">${esc(hint)}</small>` : ''}</div>`;
-  const stepHead = STEPS.map((t, i) => `<li class="${i + 1 === current ? 'cur' : ''} ${i + 1 < current ? 'done' : ''}"><span>${i + 1}</span> ${esc(t)}</li>`).join('');
-  const nav = (n) => `<div class="nav">${n > 1 ? `<button type="button" class="btn2" data-prev>← مرحله قبل</button>` : '<span></span>'}${n < STEPS.length ? `<button type="button" class="btn" data-next${n === 1 && criticalFail ? ' disabled' : ''}>مرحله بعد →</button>` : '<button type="submit" class="btn">پایان نصب و ایجاد کلینیک</button>'}</div>`;
-  return `<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ویزارد نصب سامانه</title><style>
-body{font-family:'Vazirmatn',Tahoma,sans-serif;background:#f4f6f5;display:flex;justify-content:center;padding:20px;color:#1f2937;margin:0}
-.card{background:#fff;border-radius:16px;padding:26px;max-width:680px;width:100%;box-shadow:0 2px 14px rgba(0,0,0,.06)}
-h1{font-size:20px;margin:0 0 6px}.hint{color:#6b7280;font-size:12px}
-ol.steps{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:8px;margin:16px 0;font-size:13px}
-ol.steps li{background:#f3f4f6;border-radius:999px;padding:6px 12px;color:#6b7280}
-ol.steps li.cur{background:#0f766e;color:#fff}ol.steps li.done{background:#d1fae5;color:#065f46}
-ol.steps span{display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;border-radius:50%;background:rgba(255,255,255,.3);margin-left:4px}
-.fld{margin:10px 0}label{display:block;font-size:13px;font-weight:600;margin:10px 0 4px}
-input[type=text],input:not([type]),input[type=email],input[type=password],input[type=number]{width:100%;box-sizing:border-box;padding:10px;border:1px solid #e5e7eb;border-radius:10px;font-family:inherit}
-table{width:100%;border-collapse:collapse;font-size:14px}td{padding:8px;border-bottom:1px solid #f1f5f9}
-.err{background:#fee2e2;color:#7f1d1d;padding:10px;border-radius:10px;margin:10px 0}
-.warn{background:#fef3c7;color:#92400e;padding:10px;border-radius:10px;margin:10px 0;font-size:13px}
-.nav{display:flex;justify-content:space-between;gap:10px;margin-top:20px}
-.btn,.btn2{padding:11px 18px;border:0;border-radius:10px;font-family:inherit;cursor:pointer;font-size:14px}
-.btn{background:#0f766e;color:#fff}.btn:disabled{background:#9ca3af;cursor:not-allowed}.btn2{background:#e5e7eb;color:#1f2937}
-.chk{font-weight:400;display:flex;gap:8px;align-items:flex-start;margin:10px 0}
-body.js .step:not(.on){display:none}
-</style></head>
-<body><main class="card"><h1>🔧 ویزارد نصب ${esc(settings?.app_name || 'سامانه کلینیک')}</h1>
-<p class="hint">این ویزارد فقط پیش از نصب فعال است و پس از تکمیل غیرفعال می‌شود. رمز مدیر را قوی انتخاب کنید.</p>
-<ol class="steps">${stepHead}</ol>
-${error ? `<div class="err" role="alert">${esc(error)}</div>` : ''}
-<form method="post" action="/install">
-<section class="step ${current === 1 ? 'on' : ''}" data-step="1">
-  <h2 style="font-size:16px">مرحله ۱ — بررسی پیش‌نیازها</h2>
-  <table>${checkRows}</table>
-  ${criticalFail ? '<div class="err">یک یا چند پیش‌نیاز اجباری برقرار نیست. پس از رفع آن صفحه را تازه کنید.</div>' : '<div class="warn" style="background:#d1fae5;color:#065f46">همه پیش‌نیازهای اجباری برقرار است.</div>'}
-  ${checks.some(c => c.warn) ? '<div class="warn">هشدار: کلید APP_KEY تنظیم نشده است. نصب ادامه دارد، اما توصیه می‌شود آن را در cPanel تعیین کنید.</div>' : ''}
-  ${nav(1)}
-</section>
-<section class="step ${current === 2 ? 'on' : ''}" data-step="2">
-  <h2 style="font-size:16px">مرحله ۲ — کلینیک و حساب مدیر</h2>
-  <div class="fld"><label>نام کلینیک *</label><input type="text" name="clinic_name" required maxlength="120" value="${v('clinic_name', 'کلینیک دامپزشکی مهر')}"></div>
-  <div class="fld"><label>نام مدیر *</label><input type="text" name="admin_name" required maxlength="100" value="${v('admin_name', 'مدیر کلینیک')}"></div>
-  <div class="fld"><label>ایمیل مدیر *</label><input type="email" name="admin_email" required dir="ltr" value="${v('admin_email')}"></div>
-  <div class="fld"><label>رمز عبور مدیر * (حداقل ۸ حرف)</label><input type="password" name="admin_password" required minlength="8" autocomplete="new-password"></div>
-  <div class="fld"><label>تکرار رمز عبور *</label><input type="password" name="admin_password2" required minlength="8" autocomplete="new-password"></div>
-  ${nav(2)}
-</section>
-<section class="step ${current === 3 ? 'on' : ''}" data-step="3">
-  <h2 style="font-size:16px">مرحله ۳ — تنظیمات نوبت‌دهی (قابل تغییر بعدی در پنل مدیریت)</h2>
-  ${numField('default_visit_duration_min', 'مدت معمول ویزیت (دقیقه)', 30, 10, 120)}
-  ${numField('default_break_min', 'استراحت بین ویزیت‌ها (دقیقه)', 5, 0, 60)}
-  ${numField('daily_booking_limit', 'سقف رزرو روزانه هر مشتری', 2, 0, 50, 'فقط برای مشتریان اعمال می‌شود')}
-  ${numField('weekly_booking_limit', 'سقف رزرو هفتگی هر مشتری', 5, 0, 200)}
-  ${numField('unvisited_animals_cap', 'سقف حیوان ویزیت‌نشده برای افزودن توسط مشتری', 3, 0, 100)}
-  ${numField('cancel_deadline_hours', 'مهلت لغو توسط مشتری (ساعت قبل از نوبت)', 2, 0, 72)}
-  ${nav(3)}
-</section>
-<section class="step ${current === 4 ? 'on' : ''}" data-step="4">
-  <h2 style="font-size:16px">مرحله ۴ — داده نمونه و تأیید نهایی</h2>
-  <label class="chk"><input type="checkbox" name="seed_demo" value="1" ${values.seed_demo === undefined || values.seed_demo ? 'checked' : ''} style="width:auto"> بارگذاری داده نمونه (گونه‌ها، پزشکان، مشتری و حیوان نمونه) برای شروع سریع</label>
-  <p class="hint">با داده نمونه، حساب‌های آزمایشی با رمزهای پیش‌فرض ساخته می‌شوند؛ پس از آزمایش، آن‌ها را غیرفعال یا حذف کنید. بدون داده نمونه، فقط حساب مدیر ساخته می‌شود.</p>
-  <div class="warn">پس از دکمه پایان، کلینیک ایجاد و ویزارد قفل می‌شود.</div>
-  ${nav(4)}
-</section>
-</form>
-<script>
-(function(){
-  document.body.classList.add('js');
-  var form = document.querySelector('form[action="/install"]');
-  var sections = form.querySelectorAll('.step');
-  var steps = document.querySelectorAll('ol.steps li');
-  var cur = ${current};
-  function show(n){ cur = n; for (var i=0;i<sections.length;i++){ sections[i].classList.toggle('on', i+1===n); }
-    for (var j=0;j<steps.length;j++){ steps[j].classList.toggle('cur', j+1===n); steps[j].classList.toggle('done', j+1<n); }
-    window.scrollTo(0,0); }
-  form.addEventListener('click', function(e){
-    var t = e.target;
-    if (t.hasAttribute('data-next')) {
-      var inputs = sections[cur-1].querySelectorAll('input,select,textarea');
-      for (var k=0;k<inputs.length;k++){ if (!inputs[k].checkValidity()) { inputs[k].reportValidity(); return; } }
-      show(cur+1);
-    }
-    if (t.hasAttribute('data-prev')) show(cur-1);
-  });
-  show(cur);
-})();
-</script>
-</main></body></html>`;
-}
-
-// ---------- اکشن‌ها و ورک‌فلوها (پنل مدیریت) ----------
-export function workflowsPage({ csrf, workflows = [], runs = [], error = '', triggers = {}, actions = {}, conditionKeys = {} }) {
-  const trigTitle = (k) => triggers[k]?.title || k;
-  const actionSlot = (n) => `<div class="card" style="background:#f9fafb;padding:12px;margin:8px 0">
-    <strong>اکشن ${digits(n)}</strong>
-    <div class="formgrid">
-      ${field('نوع اکشن', select(`action_code_${n}`, ACTION_OPTIONS, n === 1 ? 'notify_customer' : ''))}
-      ${field('عنوان اعلان', input(`action_title_${n}`, '', 'maxlength="200" placeholder="مثلاً: نوبت شما تأیید شد"'))}
-    </div>
-    ${field('متن پیام', textarea(`action_message_${n}`, '', 'rows="2" maxlength="1000" placeholder="مثلاً: نوبت حیوان «{animal_name}» در {appointment_date} ساعت {appointment_time} ثبت شد."'))}
-  </div>`;
-  const placeholders = 'متغیرهای قابل استفاده: {animal_name} {customer_name} {doctor_name} {actor_name} {appointment_date} {appointment_time} {status_fa} {expiry_date} {days_to_expiry} {kind_title} {clinic_name} {reason}';
-  return `<div class="card"><h2 class="section">⚙️ اکشن‌ها و ورک‌فلوهای CRM</h2>
-  <p class="hint">ورک‌فلو = <strong>رویداد</strong> (مثلاً «ثبت نوبت جدید») + <strong>شرط اختیاری</strong> + <strong>اکشن‌ها</strong> (ارسال اعلان یا ثبت لاگ). ورک‌فلوها پس از هر رویداد خودکار اجرا می‌شوند و خطای آن‌ها عملیات اصلی را متوقف نمی‌کند.</p>
-  ${error ? `<div class="alert alert-err" role="alert">${esc(error)}</div>` : ''}
-  <div class="tablewrap"><table><thead><tr><th>عنوان</th><th>رویداد</th><th>شرط</th><th>اکشن‌ها</th><th>اجرا</th><th>وضعیت</th><th>اقدام</th></tr></thead><tbody>
-  ${workflows.length ? workflows.map(w => {
-    const conds = JSON.parse(w.conditions_json || '[]');
-    const acts = JSON.parse(w.actions_json || '[]');
-    return `<tr><td>${esc(w.title)}</td><td>${esc(trigTitle(w.trigger_event))}</td>
-    <td>${conds.length ? conds.map(c => `${esc(conditionKeys[c.key] || c.key)} ${c.op === 'neq' ? '≠' : c.op === 'contains' ? 'شامل' : '='} ${esc(c.value)}`).join('<br>') : '<span class="hint">همیشه</span>'}</td>
-    <td>${acts.map(a => `${esc(actions[a.code]?.title || a.code)}`).join('<br>')}</td>
-    <td>${digits(w.runs_count)}${w.last_run_at ? `<br><span class="hint">${esc(fmtJalali(w.last_run_at, { withTime: true }))}</span>` : ''}</td>
-    <td>${w.is_active ? '✅ فعال' : '⛔ غیرفعال'}</td>
-    <td><form method="post" action="/admin/workflows/${w.id}/toggle" style="display:inline">${csrfField(csrf)}<button class="btn small secondary" type="submit">${w.is_active ? 'غیرفعال' : 'فعال'}</button></form>
-    <form method="post" action="/admin/workflows/${w.id}/delete" style="display:inline" onsubmit="return confirm('این ورک‌فلو حذف شود؟')">${csrfField(csrf)}<button class="btn small danger" type="submit">حذف</button></form></td></tr>`;
-  }).join('') : '<tr><td colspan="7">' + emptyState('ورک‌فلویی تعریف نشده است') + '</td></tr>'}
-  </tbody></table></div></div>
-
-  <div class="card"><h2 class="section">➕ ورک‌فلو جدید</h2>
-  <form method="post" action="/admin/workflows/new">${csrfField(csrf)}
-    <div class="formgrid">
-      ${field('عنوان ورک‌فلو *', input('title', '', 'required maxlength="120"'))}
-      ${field('رویداد (زمان اجرا) *', select('trigger_event', EVENT_OPTIONS, 'appointment.confirmed'))}
-      ${field('شرط (اختیاری)', select('cond_key', CONDITION_OPTIONS, ''))}
-      ${field('نوع مقایسه', select('cond_op', [{ value: 'eq', label: 'برابر باشد' }, { value: 'neq', label: 'برابر نباشد' }, { value: 'contains', label: 'شامل باشد' }], 'eq'))}
-      ${field('مقدار شرط', input('cond_value', '', 'maxlength="100"'), 'مثلاً برای وضعیت: confirmed، برای نقش: customer')}
-    </div>
-    <p class="hint">${placeholders}</p>
-    ${actionSlot(1)}${actionSlot(2)}
-    <button class="btn" type="submit">ذخیره ورک‌فلو</button>
-  </form></div>
-
-  <div class="card"><h2 class="section">🧾 آخرین اجراها (۳۰ مورد)</h2>
-  ${runs.length ? `<div class="tablewrap"><table><thead><tr><th>زمان</th><th>ورک‌فلو</th><th>رویداد</th><th>وضعیت</th><th>پیام</th></tr></thead><tbody>
-  ${runs.map(r => `<tr><td>${esc(fmtJalali(r.created_at, { withTime: true }))}</td><td>${esc(r.workflow_title)}</td><td>${esc(trigTitle(r.trigger_event))}</td>
-  <td>${r.status === 'success' ? '✅ موفق' : r.status === 'skipped' ? '⏭️ رد شد' : '❌ خطا'}</td><td>${esc(r.message)}</td></tr>`).join('')}</tbody></table></div>` : emptyState('هنوز ورک‌فلویی اجرا نشده است')}
-  </div>`;
-}
-
 export function customerActivitiesCard({ csrf, customerId, activities = [] }) {
   const KIND = { call: '📞 تماس', message: '💬 پیام', note: '📝 یادداشت', followup: '🔔 پیگیری', meeting: '🤝 جلسه' };
   return `<div class="card"><h2 class="section">📇 فعالیت‌های CRM این مشتری</h2>

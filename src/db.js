@@ -3,7 +3,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_WORKFLOWS } from './workflows.js';
 
 export const SCHEMA_VERSION = 2;
 
@@ -228,36 +227,180 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, is_read);
 
--- اکشن‌ها و ورک‌فلوهای CRM (اتوماسیون): رویداد + شرط‌ها + اکشن‌ها
-CREATE TABLE IF NOT EXISTS workflows (
+-- ================= لایه CRM عمومی (مخاطب، شرکت، سرنخ، معامله، قیف، وظیفه) =================
+CREATE TABLE IF NOT EXISTS pipelines (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  title TEXT NOT NULL,
-  trigger_event TEXT NOT NULL,
-  conditions_json TEXT NOT NULL DEFAULT '[]',
-  actions_json TEXT NOT NULL DEFAULT '[]',
-  is_active INTEGER NOT NULL DEFAULT 1,
-  runs_count INTEGER NOT NULL DEFAULT 0,
-  last_run_at TEXT,
-  created_by INTEGER,
+  name TEXT NOT NULL UNIQUE,
+  is_default INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS idx_workflows_trigger ON workflows(trigger_event, is_active);
+
+CREATE TABLE IF NOT EXISTS pipeline_stages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pipeline_id INTEGER NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  probability INTEGER NOT NULL DEFAULT 50 CHECK (probability BETWEEN 0 AND 100),
+  kind TEXT NOT NULL DEFAULT 'open' CHECK (kind IN ('open','won','lost')),
+  color TEXT DEFAULT '#0f766e',
+  UNIQUE(pipeline_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_stage_pipeline ON pipeline_stages(pipeline_id, position);
+
+CREATE TABLE IF NOT EXISTS companies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  domain TEXT DEFAULT '', industry TEXT DEFAULT '', phone TEXT DEFAULT '', address TEXT DEFAULT '',
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  notes TEXT DEFAULT '',
+  created_by INTEGER, deleted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_companies_name ON companies(name, deleted_at);
+
+CREATE TABLE IF NOT EXISTS contacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  email TEXT DEFAULT '', phone TEXT DEFAULT '', job_title TEXT DEFAULT '',
+  company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  source TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('new','active','inactive')),
+  score INTEGER NOT NULL DEFAULT 0,
+  customer_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  notes TEXT DEFAULT '',
+  created_by INTEGER, deleted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_contacts_company ON contacts(company_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_contacts_status ON contacts(status, deleted_at);
+
+CREATE TABLE IF NOT EXISTS leads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL, email TEXT DEFAULT '', phone TEXT DEFAULT '', company_name TEXT DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','contacted','qualified','converted','disqualified')),
+  score INTEGER NOT NULL DEFAULT 0,
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  notes TEXT DEFAULT '',
+  converted_contact_id INTEGER, converted_deal_id INTEGER,
+  created_by INTEGER, deleted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status, deleted_at);
+
+CREATE TABLE IF NOT EXISTS deals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+  company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+  lead_id INTEGER REFERENCES leads(id) ON DELETE SET NULL,
+  pipeline_id INTEGER NOT NULL REFERENCES pipelines(id),
+  stage_id INTEGER NOT NULL REFERENCES pipeline_stages(id),
+  amount REAL NOT NULL DEFAULT 0 CHECK (amount >= 0),
+  currency TEXT NOT NULL DEFAULT 'IRT',
+  expected_close TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','won','lost')),
+  probability INTEGER NOT NULL DEFAULT 50 CHECK (probability BETWEEN 0 AND 100),
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  source TEXT NOT NULL DEFAULT 'manual',
+  loss_reason TEXT DEFAULT '', closed_at TEXT,
+  created_by INTEGER, deleted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_deals_stage ON deals(pipeline_id, stage_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_deals_owner ON deals(owner_id, status);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL, notes TEXT DEFAULT '',
+  due_at TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done','cancelled')),
+  priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low','normal','high')),
+  entity_type TEXT DEFAULT '', entity_id INTEGER,
+  assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_by INTEGER, completed_at TEXT, overdue_notified_at TEXT, deleted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, due_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee_id, status);
+CREATE INDEX IF NOT EXISTS idx_tasks_entity ON tasks(entity_type, entity_id);
+
+CREATE TABLE IF NOT EXISTS activities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'note' CHECK (kind IN ('note','call','email','meeting','system')),
+  body TEXT NOT NULL DEFAULT '',
+  actor_id INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_activities_entity ON activities(entity_type, entity_id, id);
+
+CREATE TABLE IF NOT EXISTS tags (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE, color TEXT DEFAULT '#0f766e',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS entity_tags (
+  entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL,
+  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (entity_type, entity_id, tag_id)
+);
+
+-- ================= موتور اتوماسیون: اکشن‌ها و ورک‌فلوها =================
+CREATE TABLE IF NOT EXISTS workflows (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  entity TEXT NOT NULL,   -- اعتبارسنجی موجودیت در لایه برنامه (validateWorkflowInput) انجام می‌شود
+  trigger_key TEXT NOT NULL,
+  conditions_json TEXT NOT NULL DEFAULT '[]',
+  match_mode TEXT NOT NULL DEFAULT 'all' CHECK (match_mode IN ('all','any')),
+  actions_json TEXT NOT NULL DEFAULT '[]',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  template_key TEXT DEFAULT '',
+  run_count INTEGER NOT NULL DEFAULT 0,
+  last_run_at TEXT,
+  created_by INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workflows_trigger ON workflows(entity, trigger_key, is_active);
 
 CREATE TABLE IF NOT EXISTS workflow_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id INTEGER NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  trigger_event TEXT NOT NULL,
-  entity_type TEXT DEFAULT '',
-  entity_id INTEGER,
-  status TEXT NOT NULL DEFAULT 'success' CHECK (status IN ('success','skipped','error')),
-  message TEXT DEFAULT '',
-  context_json TEXT DEFAULT '',
+  workflow_id INTEGER REFERENCES workflows(id) ON DELETE SET NULL,
+  workflow_name TEXT DEFAULT '',
+  trigger_key TEXT NOT NULL DEFAULT '',
+  entity_type TEXT NOT NULL DEFAULT '', entity_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'success' CHECK (status IN ('success','partial','failed','skipped','dry_run')),
+  log_json TEXT NOT NULL DEFAULT '[]',
+  started_at TEXT, finished_at TEXT, duration_ms INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS idx_wfr_workflow ON workflow_runs(workflow_id, id);
-CREATE INDEX IF NOT EXISTS idx_wfr_entity ON workflow_runs(trigger_event, entity_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_runs_workflow ON workflow_runs(workflow_id, id);
+CREATE INDEX IF NOT EXISTS idx_runs_entity ON workflow_runs(entity_type, entity_id);
 
--- اقدامات و یادداشت‌های CRM روی پرونده مشتری (تماس، پیام، پیگیری، ...)
+CREATE TABLE IF NOT EXISTS workflow_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  workflow_id INTEGER, run_id INTEGER,
+  entity_type TEXT NOT NULL, entity_id INTEGER,
+  actions_json TEXT NOT NULL DEFAULT '[]',
+  execute_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done','failed')),
+  last_error TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_queue_due ON workflow_queue(status, execute_at);
+
+-- ================= وضعیت ویزارد نصب چندمرحله‌ای =================
+CREATE TABLE IF NOT EXISTS install_sessions (
+  id TEXT PRIMARY KEY,
+  step INTEGER NOT NULL DEFAULT 1,
+  data_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT
+);
+
+-- اقدامات و یادداشت‌های CRM روی پرونده مشتری (تماس، پیام، پیگیری، ...) — از main
 CREATE TABLE IF NOT EXISTS customer_activities (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   customer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -268,6 +411,39 @@ CREATE TABLE IF NOT EXISTS customer_activities (
 );
 CREATE INDEX IF NOT EXISTS idx_activity_customer ON customer_activities(customer_id, id);
 `;
+
+// مهاجرت سبک: اگر جدول workflows با CHECK قدیمی (بدون موجودیت‌های کلینیکی) ساخته شده باشد،
+// بدون از دست دادن داده بازسازی می‌شود. اعتبارسنجی entity در لایه برنامه است.
+function migrateWorkflowsEntityCheck(db) {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='workflows'").get();
+  if (!row || !row.sql || !/CHECK\s*\(\s*entity\s+IN/i.test(row.sql)) return false;
+  db.exec('PRAGMA foreign_keys=OFF');
+  try {
+    db.exec(`CREATE TABLE workflows_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      entity TEXT NOT NULL,
+      trigger_key TEXT NOT NULL,
+      conditions_json TEXT NOT NULL DEFAULT '[]',
+      match_mode TEXT NOT NULL DEFAULT 'all' CHECK (match_mode IN ('all','any')),
+      actions_json TEXT NOT NULL DEFAULT '[]',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      template_key TEXT DEFAULT '',
+      run_count INTEGER NOT NULL DEFAULT 0,
+      last_run_at TEXT,
+      created_by INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT
+    )`);
+    db.exec(`INSERT INTO workflows_new(id,name,description,entity,trigger_key,conditions_json,match_mode,actions_json,is_active,template_key,run_count,last_run_at,created_by,created_at,updated_at)
+      SELECT id,name,description,entity,trigger_key,conditions_json,match_mode,actions_json,is_active,template_key,run_count,last_run_at,created_by,created_at,updated_at FROM workflows`);
+    db.exec('DROP TABLE workflows');
+    db.exec('ALTER TABLE workflows_new RENAME TO workflows');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_workflows_trigger ON workflows(entity, trigger_key, is_active)');
+    return true;
+  } finally {
+    db.exec('PRAGMA foreign_keys=ON');
+  }
+}
 
 export const DEFAULT_SETTINGS = {
   app_name: 'سامانه مدیریت کلینیک دامپزشکی',
@@ -282,29 +458,23 @@ export const DEFAULT_SETTINGS = {
   session_lifetime_hours: '12', max_failed_logins: '5', lockout_minutes: '15',
   backup_enabled: '1', backup_time: '02:00', backup_retention: '14', backup_encrypt: '0',
   messenger_type: 'telegram', messenger_token_enc: '', messenger_chat_id: '',
-  workflow_enabled: '1', insurance_remind_days: '30',
+  business_type: 'clinic',
+  crm_currency: 'IRT', crm_currency_label: 'تومان',
+  crm_default_pipeline: '', crm_workflows_enabled: '1', crm_auto_contact: '1',
+  install_completed_at: '', insurance_remind_days: '30',
   installed: '0',
 };
 
-// ورک‌فلوهای پیش‌فرض اتوماسیون؛ فقط اگر جدول خالی باشد (یک‌بار پس از اولین باز کردن پایگاه‌داده)
-function seedWorkflows(db) {
-  try {
-    if (db.prepare('SELECT COUNT(*) c FROM workflows').get().c > 0) return;
-    const ins = db.prepare('INSERT INTO workflows(title,trigger_event,conditions_json,actions_json,is_active,created_by) VALUES(?,?,?,?,1,NULL)');
-    for (const w of DEFAULT_WORKFLOWS)
-      ins.run(w.title, w.trigger_event, JSON.stringify(w.conditions || []), JSON.stringify(w.actions || []));
-  } catch (e) { console.error('seedWorkflows failed:', e.message); }
-}
 
 export function openDb(dbPath) {
   if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;');
   db.exec(SCHEMA);
-  db.prepare("INSERT OR IGNORE INTO schema_meta(key,value) VALUES('version',?)").run(String(SCHEMA_VERSION));
+  try { migrateWorkflowsEntityCheck(db); } catch (e) { console.error('workflow schema migration failed', e.message); }
+  db.prepare("INSERT INTO schema_meta(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION));
   const ins = db.prepare('INSERT OR IGNORE INTO settings(key,value,is_secret) VALUES(?,?,?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) ins.run(k, v, k === 'messenger_token_enc' ? 1 : 0);
-  seedWorkflows(db);
   return db;
 }
 

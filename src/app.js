@@ -12,7 +12,13 @@ import { tehranParts, tehranDateStr, fmtJalali, digits, setDigitsMode, toFa, par
 import { gregorianToJalali, jalaliToGregorian, jalaliMonthStart, jalaliMonthLength, JALALI_MONTH_NAMES } from './jalali.js';
 import * as B from './booking.js';
 import * as BK from './backup.js';
-import { runWorkflows, TRIGGERS, ACTIONS, CONDITION_KEYS, parseWorkflowForm } from './workflows.js';
+import * as CRM from './crm.js';
+import * as AUTO from './automation.js';
+import * as VC from './views-crm.js';
+import * as VA from './views-automation.js';
+import * as IW from './install-wizard.js';
+import { handleCrmRoutes, handleAutomationRoutes } from './crm-routes.js';
+import { completeInstall } from './install-run.js';
 
 const ROLE_HOME = { admin: '/admin', doctor: '/doctor', customer: '/customer', receptionist: '/admin/customers' };
 const APPT_JOIN = `SELECT a.*, u.name AS doctor_name, c.name AS customer_name, an.name AS animal_name, an.species_id, an.is_visited AS animal_visited
@@ -62,6 +68,13 @@ export function createApp({ db, dbPath }) {
       send(status, layout({ settings: s, user, title, body, active, csrf, notificationsCount: notifCount, flash: flashHtml(q) }));
     };
     const errPage = (status, title, msg) => page(status, title, `<div class="card"><div class="alert alert-err" role="alert">${esc(msg)}</div><p><a class="btn secondary" href="${user ? ROLE_HOME[user.role] : '/login'}">بازگشت</a></p></div>`);
+  // تریگر اتوماسیون برای رخدادهای دامنه کلینیک (خطا هرگز جریان اصلی را نمی‌شکند)
+  const emitAutomation = async (entityType, event, entityId, before = null) => {
+    try { await AUTO.trigger(db, { entityType, event, entityId, before, actor: user ?? null }); }
+    catch (e) { console.error('automation trigger failed', entityType, event, e.message); }
+  };
+  const APPT_EVENT = { confirmed: 'confirmed', done: 'done', cancelled: 'cancelled', no_show: 'no_show' };
+
 
     // خواندن بدنه
     let form = {}, files = {}, rawBody = Buffer.alloc(0);
@@ -114,38 +127,88 @@ export function createApp({ db, dbPath }) {
       if (!installed && pathname !== '/install') return redirect('/install');
       if (pathname === '/install') {
         if (installed) return redirect(user ? ROLE_HOME[user.role] : '/login');
-        const checks = installChecks(db, dataDir, uploadsDir, backupsDir);
-        const preTok = crypto.createHmac('sha256', process.env.APP_KEY || 'dev-only').update('pre:' + (cookies.vc_pre || '')).digest('hex').slice(0, 48);
-        const inject = (body, token) => body.replace('<form method="post" action="/install">', `<form method="post" action="/install"><input type="hidden" name="_csrf" value="${token}">`);
-        if (req.method === 'GET') {
-          const { cookie, tok } = setPreCookie();
-          res.setHeader('Set-Cookie', cookie);
-          return send(200, inject(V.installWizard({ settings: s, checks, error: '', values: {}, step: 1 }), tok));
+        // ---------- ویزارد نصب چندمرحله‌ای ----------
+        let sid = String(cookies.vc_install || '');
+        let sess = sid ? db.prepare('SELECT * FROM install_sessions WHERE id=?').get(sid) : null;
+        const cookiesToSet = [];
+        if (!sess) {
+          sid = crypto.randomBytes(18).toString('hex');
+          db.prepare('INSERT INTO install_sessions(id,step,data_json) VALUES(?,?,?)').run(sid, 1, '{}');
+          sess = { id: sid, step: 1, data_json: '{}' };
+          cookiesToSet.push(`vc_install=${sid}; HttpOnly; SameSite=Lax; Path=/${isSecure ? '; Secure' : ''}`);
         }
+        let wizData = {};
+        try { wizData = JSON.parse(sess.data_json || '{}'); } catch { wizData = {}; }
+        const pre = setPreCookie();
+        cookiesToSet.push(pre.cookie);
+        const preflight = IW.runPreflight({ dbPath });
+        const clampStep = (n) => Math.max(1, Math.min(IW.STEPS.length, Number(n) || 1));
+        const renderWizard = (stepNum, error = '') => {
+          res.setHeader('Set-Cookie', cookiesToSet);
+          return send(200, VA.installWizardPage({
+            step: clampStep(stepNum), data: wizData, checks: preflight.checks, error,
+            csrf: pre.tok, appName: wizData.business?.app_name || s.app_name || '',
+          }));
+        };
+        if (req.method === 'GET') return renderWizard(q.step || sess.step);
+
         if (req.method === 'POST') {
           if (!preCsrfOk()) return send(403, 'توکن امنیتی فرم نامعتبر یا منقضی است؛ صفحه را تازه کنید.');
-          const clinicName = String(form.clinic_name || '').trim().slice(0, 120);
-          const adminName = String(form.admin_name || '').trim().slice(0, 100);
-          const adminEmail = String(form.admin_email || '').trim().toLowerCase();
-          const pw = String(form.admin_password || ''), pw2 = String(form.admin_password2 || '');
-          const fail = (msg, step) => send(400, inject(V.installWizard({ settings: s, checks, error: msg, values: form, step }), preTok));
-          if (checks.some(c => !c.ok && !c.warn)) return fail('پیش‌نیازهای اجباری نصب برقرار نیست؛ ابتدا مرحله ۱ را بررسی کنید.', 1);
-          if (!clinicName || !adminName || !isEmail(adminEmail)) return fail('نام کلینیک، نام مدیر و ایمیل معتبر لازم است.', 2);
-          if (pw.length < 8 || pw !== pw2) return fail('رمز عبور حداقل ۸ حرف و تکرار آن باید یکسان باشد.', 2);
-          // تنظیمات پیش‌فرض نوبت‌دهی در همان ویزارد (اختیاری)
-          const numDefaults = { default_visit_duration_min: [10, 120, 30], default_break_min: [0, 60, 5], daily_booking_limit: [0, 50, 2], weekly_booking_limit: [0, 200, 5], unvisited_animals_cap: [0, 100, 3], cancel_deadline_hours: [0, 72, 2] };
-          for (const [k, [mn, mx, dflt]] of Object.entries(numDefaults)) if (form[k] !== undefined && form[k] !== '') setSetting(db, k, String(intIn(form[k], mn, mx, dflt)), null);
-          if (form.seed_demo) seedDemo(db, { clinicName, adminEmail, adminName, adminPassword: pw });
-          else {
-            db.prepare('UPDATE clinics SET name=? WHERE id=1').run(clinicName);
-            setSetting(db, 'clinic_name', clinicName, null);
-            if (!db.prepare('SELECT id FROM users WHERE email=?').get(adminEmail))
-              db.prepare("INSERT INTO users(role,name,email,password_hash) VALUES('admin',?,?,?)").run(adminName, adminEmail, hashPassword(pw));
-            setSetting(db, 'installed', '1', null); writeInstallLock(db);
+
+          // مسیر قدیمی تک‌مرحله‌ای (سازگار با نسخه ۱ و ابزارهای موجود)
+          if (!form.wizard && !form.step) {
+            const clinicName = String(form.clinic_name || '').trim().slice(0, 120);
+            const adminName = String(form.admin_name || '').trim().slice(0, 100);
+            const adminEmail = String(form.admin_email || '').trim().toLowerCase();
+            const pw = String(form.admin_password || ''), pw2 = String(form.admin_password2 || '');
+            if (!clinicName || !adminName || !isEmail(adminEmail)) return send(400, V.installPage({ settings: s, error: 'نام کلینیک، نام مدیر و ایمیل معتبر لازم است.' }));
+            if (pw.length < 8 || pw !== pw2) return send(400, V.installPage({ settings: s, error: 'رمز عبور حداقل ۸ حرف و تکرار آن باید یکسان باشد.' }));
+            if (form.seed_demo) seedDemo(db, { clinicName, adminEmail, adminName, adminPassword: pw });
+            else {
+              db.prepare('UPDATE clinics SET name=? WHERE id=1').run(clinicName);
+              setSetting(db, 'clinic_name', clinicName, null);
+              if (!db.prepare('SELECT id FROM users WHERE email=?').get(adminEmail))
+                db.prepare("INSERT INTO users(role,name,email,password_hash) VALUES('admin',?,?,?)").run(adminName, adminEmail, hashPassword(pw));
+              setSetting(db, 'installed', '1', null); writeInstallLock(db);
+            }
+            CRM.ensurePipeline(db, {});
+            const adminRow = db.prepare('SELECT id FROM users WHERE email=?').get(adminEmail);
+            audit(db, { actor: adminRow, action: 'install.complete', entityType: 'clinic', entityId: 1, ip, importance: 'high', after: { clinicName, mode: 'legacy' } });
+            return redirect('/login?ok=' + encodeURIComponent('نصب با موفقیت انجام شد. اکنون با حساب مدیر وارد شوید.'));
           }
-          const adminRow = db.prepare('SELECT id FROM users WHERE email=?').get(adminEmail);
-          audit(db, { actor: adminRow, action: 'install.complete', entityType: 'clinic', entityId: 1, ip, importance: 'high', after: { clinicName } });
-          return redirect('/login?ok=' + encodeURIComponent('نصب با موفقیت انجام شد. اکنون با حساب مدیر وارد شوید.'));
+
+          const stepNum = clampStep(form.step);
+          const stepDef = IW.STEPS[stepNum - 1];
+          const stepForm = { ...form };
+          if (stepDef.key === 'crm') stepForm.workflows = formMulti('workflows');
+          const norm = IW.normalizeStepData(stepDef.key, stepForm);
+          if (!norm.ok) return renderWizard(stepNum, norm.error);
+          wizData = IW.mergeStepData(wizData, stepDef.key, norm.data);
+
+          if (stepDef.key === 'review') {
+            const missing = IW.validateForInstall(wizData);
+            if (missing.length) return renderWizard(stepNum, 'این بخش‌ها کامل نشده‌اند: ' + missing.join('، '));
+            try {
+              const result = completeInstall(db, wizData);
+              audit(db, { actor: { id: result.adminId }, action: 'install.complete', entityType: 'clinic', entityId: 1, ip, importance: 'high', after: { clinicName: result.clinicName, workflows: result.workflows, seed: result.seed } });
+              db.prepare('DELETE FROM install_sessions').run();
+              res.setHeader('Set-Cookie', [
+                ...cookiesToSet,
+                'vc_install=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0',
+                'vc_pre=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0',
+              ]);
+              return redirect('/login?ok=' + encodeURIComponent(`نصب کامل شد. با ${result.adminEmail} وارد شوید.`));
+            } catch (e) {
+              console.error('install failed', e);
+              return renderWizard(stepNum, 'نصب انجام نشد: ' + (e.message || String(e)));
+            }
+          }
+
+          const next = clampStep(stepNum + 1);
+          db.prepare('UPDATE install_sessions SET step=?, data_json=?, updated_at=? WHERE id=?')
+            .run(next, JSON.stringify(wizData), nowIso(), sid);
+          res.setHeader('Set-Cookie', cookiesToSet);
+          return redirect(`/install?step=${next}`);
         }
       }
 
@@ -232,12 +295,15 @@ export function createApp({ db, dbPath }) {
         return redirect('/profile?ok=' + encodeURIComponent('رمز عبور با موفقیت تغییر کرد.'));
       }
 
-      // ---------- helpers دامنه ----------
-      // اجرای ایمن ورک‌فلوها: خطای اتوماسیون عملیات اصلی را نمی‌شکند
-      function fireWorkflow(event, entity, extra = {}) {
-        try { runWorkflows(db, s, { event, entity, actor: user, ip, extra: { actor_name: user.name, ...extra } }); }
-        catch (e) { console.error('workflow run failed:', event, e.message); }
+      // ---------- CRM عمومی و اتوماسیون (مجوزمحور، خارج از پنل‌های نقش) ----------
+      {
+        const perm = (p) => hasPerm(user, p);
+        const routeCtx = { db, user, csrf, s, page, redirect, send, errPage, form, q, pathname, req, ip, audit, perm, sendCsv };
+        if (await handleCrmRoutes(routeCtx)) return;
+        if (await handleAutomationRoutes(routeCtx)) return;
       }
+
+      // ---------- helpers دامنه ----------
       const getAnimalVisible = (id) => {
         const a = animalEnriched('WHERE an.id=? AND an.deleted_at IS NULL', Number(id))[0];
         if (!a || !canAccessAnimal(user, a, db)) return null;
@@ -274,7 +340,6 @@ export function createApp({ db, dbPath }) {
             String(form.color || '').slice(0, 60), String(form.microchip || '').slice(0, 40), String(form.allergies || '').slice(0, 200), String(form.notes || '').slice(0, 1000), photoPath, user.id);
         const id = Number(info.lastInsertRowid);
         audit(db, { actor: user, action: 'animal.create', entityType: 'animal', entityId: id, ip, after: { name, customerId } });
-        fireWorkflow('animal.created', { id, name, customer_id: customerId, customer_name: db.prepare('SELECT name FROM users WHERE id=?').get(customerId)?.name || '', species_id: speciesId, species_name: String(form.species_text || ''), is_visited: 0 });
         return id;
       }
       function handleAnimalUpdate(animal) {
@@ -332,7 +397,7 @@ export function createApp({ db, dbPath }) {
           return page(200, 'حیوانات من', body, '/customer/animals');
         }
         if (pathname === '/customer/animals/new' && req.method === 'POST') {
-          try { handleAnimalCreate(user.id, 'customer'); return redirect('/customer/animals?ok=' + encodeURIComponent('حیوان جدید ثبت شد.')); }
+          try { const newId = handleAnimalCreate(user.id, 'customer'); await emitAutomation('animal', 'created', newId); return redirect('/customer/animals?ok=' + encodeURIComponent('حیوان جدید ثبت شد.')); }
           catch (e) { return animalFormErrorRedirect('/customer/animals', e.message, 'add-animal-modal'); }
         }
         const custAnimalMatch = pathname.match(/^\/customer\/animals\/(\d+)(?:\/(edit|delete))?$/);
@@ -373,7 +438,12 @@ export function createApp({ db, dbPath }) {
         }
         const custCancel = pathname.match(/^\/customer\/appointments\/(\d+)\/cancel$/);
         if (custCancel && req.method === 'POST') {
-          try { B.transitionAppointment(db, s, { actor: user, appointmentId: Number(custCancel[1]), to: 'cancelled', reason: String(form.reason || 'لغو توسط مشتری'), ip }); return redirect('/customer/appointments?ok=' + encodeURIComponent('نوبت لغو شد.')); }
+          try {
+            const apptBefore = db.prepare('SELECT * FROM appointments WHERE id=?').get(Number(custCancel[1]));
+            B.transitionAppointment(db, s, { actor: user, appointmentId: Number(custCancel[1]), to: 'cancelled', reason: String(form.reason || 'لغو توسط مشتری'), ip });
+            await emitAutomation('appointment', 'cancelled', Number(custCancel[1]), apptBefore);
+            return redirect('/customer/appointments?ok=' + encodeURIComponent('نوبت لغو شد.'));
+          }
           catch (e) { return redirect(`/customer/appointments?err=${encodeURIComponent(e.message)}`); }
         }
         if (pathname === '/customer/notifications') {
@@ -415,7 +485,12 @@ export function createApp({ db, dbPath }) {
         }
         const docTrans = pathname.match(/^\/doctor\/appointments\/(\d+)\/transition$/);
         if (docTrans && req.method === 'POST') {
-          try { B.transitionAppointment(db, s, { actor: user, appointmentId: Number(docTrans[1]), to: String(form.to || ''), reason: String(form.reason || ''), ip }); return redirect(backOr('/doctor/appointments') + '?ok=' + encodeURIComponent('وضعیت نوبت به‌روز شد.')); }
+          try {
+            const before = db.prepare('SELECT * FROM appointments WHERE id=?').get(Number(docTrans[1]));
+            B.transitionAppointment(db, s, { actor: user, appointmentId: Number(docTrans[1]), to: String(form.to || ''), reason: String(form.reason || ''), ip });
+            if (before && APPT_EVENT[form.to]) await emitAutomation('appointment', APPT_EVENT[form.to], before.id, before);
+            return redirect(backOr('/doctor/appointments') + '?ok=' + encodeURIComponent('وضعیت نوبت به‌روز شد.'));
+          }
           catch (e) { return redirect(`/doctor/appointments?err=${encodeURIComponent(e.message)}`); }
         }
         if (pathname === '/doctor/book') {
@@ -447,7 +522,8 @@ export function createApp({ db, dbPath }) {
             const wasVisited = a.is_visited;
             db.prepare(`UPDATE animals SET is_visited=1, last_visit_at=?, updated_at=? WHERE id=?`).run(visitAt.toISOString(), nowIso(), a.id);
             audit(db, { actor: user, action: 'medical.create', entityType: 'medical_record', entityId: recId, ip, importance: 'medium', after: { animalId: a.id, title, firstVisit: !wasVisited } });
-            fireWorkflow('medical_record.created', { id: recId, animal_id: a.id, animal_name: a.name, customer_id: a.customer_id, customer_name: db.prepare('SELECT name FROM users WHERE id=?').get(a.customer_id)?.name || '', doctor_id: user.id, doctor_name: user.name, title }, { first_visit: wasVisited ? 0 : 1 });
+            await emitAutomation('medical_record', 'created', recId);
+            if (!wasVisited) await emitAutomation('animal', 'visited', a.id);
             notify(db, a.customer_id, 'ویزیت جدید ثبت شد', `برای «${a.name}» ویزیت جدید توسط دکتر ${user.name} ثبت شد${wasVisited ? '' : ' و وضعیت حیوان به ویزیت‌شده تغییر کرد'}.`);
             return redirect(`/doctor/animals/${a.id}?ok=` + encodeURIComponent('ویزیت در پرونده ثبت شد.'));
           }
@@ -526,53 +602,6 @@ export function createApp({ db, dbPath }) {
             .all(...(searchQ ? [`%${searchQ}%`, `%${searchQ}%`, `%${searchQ}%`] : []));
           return page(200, 'مشتریان', V.customersList({ customers: rows, q: searchQ }), '/admin/customers');
         }
-        // ---------- اکشن‌ها و ورک‌فلوهای CRM (فقط مدیر) ----------
-        if (pathname === '/admin/workflows') {
-          if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', 'مدیریت ورک‌فلوها فقط برای مدیر کلینیک است.');
-          const workflows = db.prepare('SELECT * FROM workflows ORDER BY id DESC').all();
-          const runs = db.prepare(`SELECT r.*, w.title AS workflow_title FROM workflow_runs r JOIN workflows w ON w.id=r.workflow_id ORDER BY r.id DESC LIMIT 30`).all();
-          return page(200, 'اکشن‌ها و ورک‌فلوها', V.workflowsPage({ csrf, workflows, runs, error: q.err || '', triggers: TRIGGERS, actions: ACTIONS, conditionKeys: CONDITION_KEYS }), '/admin/workflows');
-        }
-        if (pathname === '/admin/workflows/new' && req.method === 'POST') {
-          if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', '');
-          const parsed = parseWorkflowForm(form);
-          if (parsed.error) return redirect('/admin/workflows?err=' + encodeURIComponent(parsed.error));
-          const info = db.prepare('INSERT INTO workflows(title,trigger_event,conditions_json,actions_json,is_active,created_by) VALUES(?,?,?,?,1,?)')
-            .run(parsed.title, parsed.trigger_event, JSON.stringify(parsed.conditions), JSON.stringify(parsed.actions), user.id);
-          audit(db, { actor: user, action: 'workflow.create', entityType: 'workflow', entityId: Number(info.lastInsertRowid), ip, importance: 'medium', after: { title: parsed.title, trigger: parsed.trigger_event } });
-          return redirect('/admin/workflows?ok=' + encodeURIComponent('ورک‌فلو ذخیره شد.'));
-        }
-        const wfMatch = pathname.match(/^\/admin\/workflows\/(\d+)\/(toggle|delete)$/);
-        if (wfMatch && req.method === 'POST') {
-          if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', '');
-          const wid = Number(wfMatch[1]);
-          const wf = db.prepare('SELECT * FROM workflows WHERE id=?').get(wid);
-          if (!wf) return errPage(404, 'ورک‌فلو یافت نشد', '');
-          if (wfMatch[2] === 'toggle') {
-            db.prepare('UPDATE workflows SET is_active=? WHERE id=?').run(wf.is_active ? 0 : 1, wid);
-            audit(db, { actor: user, action: 'workflow.toggle', entityType: 'workflow', entityId: wid, ip, importance: 'medium', before: { is_active: wf.is_active }, after: { is_active: wf.is_active ? 0 : 1 } });
-            return redirect('/admin/workflows?ok=' + encodeURIComponent('وضعیت ورک‌فلو تغییر کرد.'));
-          }
-          db.prepare('DELETE FROM workflows WHERE id=?').run(wid);
-          audit(db, { actor: user, action: 'workflow.delete', entityType: 'workflow', entityId: wid, ip, importance: 'high', before: { title: wf.title } });
-          return redirect('/admin/workflows?ok=' + encodeURIComponent('ورک‌فلو حذف شد.'));
-        }
-        const actMatch = pathname.match(/^\/admin\/customers\/(\d+)\/activities$/);
-        if (actMatch && req.method === 'POST') {
-          const cid = Number(actMatch[1]);
-          if (!(isAdmin || user.role === 'receptionist')) return errPage(403, 'دسترسی غیرمجاز', '');
-          const cust = db.prepare("SELECT id, name FROM users WHERE id=? AND role='customer' AND deleted_at IS NULL").get(cid);
-          if (!cust) return errPage(404, 'مشتری یافت نشد', '');
-          const kind = ['call', 'message', 'note', 'followup', 'meeting'].includes(form.kind) ? form.kind : 'note';
-          const subject = String(form.subject || '').trim().slice(0, 150);
-          if (!subject) return redirect(`/admin/customers/${cid}?err=` + encodeURIComponent('موضوع فعالیت لازم است.'));
-          const body = String(form.body || '').trim().slice(0, 1000);
-          const info = db.prepare('INSERT INTO customer_activities(customer_id,kind,subject,body,created_by) VALUES(?,?,?,?,?)').run(cid, kind, subject, body, user.id);
-          audit(db, { actor: user, action: 'customer.activity', entityType: 'user', entityId: cid, ip, importance: 'low', after: { kind, subject } });
-          fireWorkflow('customer.activity_created', { id: Number(info.lastInsertRowid), customer_id: cid, customer_name: cust.name, kind, subject });
-          return redirect(`/admin/customers/${cid}?ok=` + encodeURIComponent('فعالیت ثبت شد.'));
-        }
-
         if (pathname === '/admin/customers/new') {
           if (req.method === 'GET') return page(200, 'ثبت مشتری جدید', V.customerForm({ csrf }), '/admin/customers');
           const v = validateCustomerForm(form, true);
@@ -583,9 +612,29 @@ export function createApp({ db, dbPath }) {
           db.prepare('INSERT OR IGNORE INTO customer_profiles(user_id,national_code,address,notes) VALUES(?,?,?,?)').run(cid, v.national_code, v.address, v.notes);
           if (v.daily_limit !== null || v.weekly_limit !== null) db.prepare('INSERT INTO booking_limits(user_id,daily_limit,weekly_limit) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET daily_limit=excluded.daily_limit, weekly_limit=excluded.weekly_limit').run(cid, v.daily_limit, v.weekly_limit);
           audit(db, { actor: user, action: 'customer.create', entityType: 'user', entityId: cid, ip, after: { name: v.name, email: v.email } });
-          fireWorkflow('customer.created', { id: cid, customer_id: cid, customer_name: v.name, email: v.email });
+          if (s.crm_auto_contact === '1') {
+            try { CRM.linkCustomerContact(db, { id: cid, name: v.name, email: v.email, phone: v.phone }, user.id); }
+            catch (e) { console.error('auto contact link failed', e.message); }
+          }
+          await emitAutomation('customer', 'created', cid);
           return redirect(`/admin/customers/${cid}?ok=` + encodeURIComponent(`مشتری ثبت شد. رمز ورود موقت: ${v.generatedPassword || ''}`));
         }
+        const actMatch = pathname.match(/^\/admin\/customers\/(\d+)\/activities$/);
+        if (actMatch && req.method === 'POST') {
+          if (!(isAdmin || user.role === 'receptionist')) return errPage(403, 'دسترسی غیرمجاز', 'ثبت فعالیت مشتری مجاز نیست.');
+          const cidAct = Number(actMatch[1]);
+          const custAct = db.prepare("SELECT id, name FROM users WHERE id=? AND role='customer' AND deleted_at IS NULL").get(cidAct);
+          if (!custAct) return errPage(404, 'مشتری یافت نشد', 'این مشتری وجود ندارد.');
+          const kind = ['call', 'message', 'note', 'followup', 'meeting'].includes(form.kind) ? form.kind : 'note';
+          const subject = String(form.subject || '').trim().slice(0, 150);
+          if (!subject) return redirect(`/admin/customers/${cidAct}?err=` + encodeURIComponent('موضوع فعالیت لازم است.'));
+          const bodyText = String(form.body || '').trim().slice(0, 1000);
+          const info = db.prepare('INSERT INTO customer_activities(customer_id,kind,subject,body,created_by) VALUES(?,?,?,?,?)').run(cidAct, kind, subject, bodyText, user.id);
+          audit(db, { actor: user, action: 'customer.activity', entityType: 'user', entityId: cidAct, ip, importance: 'low', after: { kind, subject } });
+          await emitAutomation('customer_activity', 'created', Number(info.lastInsertRowid));
+          return redirect(`/admin/customers/${cidAct}?ok=` + encodeURIComponent('فعالیت ثبت شد.'));
+        }
+
         const adminCust = pathname.match(/^\/admin\/customers\/(\d+)(?:\/(edit|animals\/new|delete))?$/);
         if (adminCust) {
           const cid = Number(adminCust[1]);
@@ -605,7 +654,7 @@ export function createApp({ db, dbPath }) {
             return redirect(`/admin/customers/${cid}?ok=` + encodeURIComponent('تغییرات مشتری ذخیره شد.'));
           }
           if (adminCust[2] === 'animals/new' && req.method === 'POST') {
-            try { const aid = handleAnimalCreate(cid, user.role); return redirect(`/admin/customers/${cid}?ok=` + encodeURIComponent('حیوان ثبت شد.')); }
+            try { const aid = handleAnimalCreate(cid, user.role); await emitAutomation('animal', 'created', aid); return redirect(`/admin/customers/${cid}?ok=` + encodeURIComponent('حیوان ثبت شد.')); }
             catch (e) { return redirect(`/admin/customers/${cid}?err=${encodeURIComponent(e.message)}`); }
           }
           if (adminCust[2] === 'delete' && req.method === 'POST') {
@@ -618,7 +667,8 @@ export function createApp({ db, dbPath }) {
           const animals = animalEnriched('WHERE an.customer_id=? AND an.deleted_at IS NULL ORDER BY an.id DESC', cid);
           const assignedIds = db.prepare('SELECT doctor_id FROM doctor_customers WHERE customer_id=?').all(cid).map(r => r.doctor_id);
           const history = db.prepare(`SELECT h.*, u.name AS doctor_name FROM doctor_customer_history h LEFT JOIN users u ON u.id=h.doctor_id WHERE h.customer_id=? ORDER BY h.id DESC LIMIT 30`).all(cid);
-          const activities = db.prepare(`SELECT ca.*, u.name AS created_by_name FROM customer_activities ca LEFT JOIN users u ON u.id=ca.created_by WHERE ca.customer_id=? ORDER BY ca.id DESC LIMIT 50`).all(cid);
+          const activities = db.prepare(`SELECT ca.*, u.name AS created_by_name FROM customer_activities ca
+            LEFT JOIN users u ON u.id=ca.created_by WHERE ca.customer_id=? ORDER BY ca.id DESC LIMIT 50`).all(cid);
           const body = `${V.customerDetail({ customer: cust, animals, doctors: doctorsList().filter(d => d.is_active), assignedIds, history, csrf, speciesList: speciesList(), breedsList: breedsList(), unvisitedCap: s.unvisited_animals_cap })}
           ${isAdmin || user.role === 'receptionist' ? V.customerActivitiesCard({ csrf, customerId: cid, activities }) : ''}
           ${isAdmin ? `<div class="card"><form method="post" action="/admin/customers/${cid}/delete" onsubmit="return confirm('این مشتری حذف نرم شود؟ دسترسی ورود او قطع می‌شود.')">${csrfField(csrf)}<button class="btn danger" type="submit">حذف مشتری</button></form></div>` : ''}`;
@@ -660,7 +710,7 @@ export function createApp({ db, dbPath }) {
           db.prepare('INSERT INTO doctor_profiles(user_id,specialty,bio,visit_duration_min,break_min) VALUES(?,?,?,?,?)')
             .run(did, v.specialty, v.bio, v.dur, v.brk);
           audit(db, { actor: user, action: 'doctor.create', entityType: 'user', entityId: did, ip, importance: 'medium' });
-          fireWorkflow('doctor.created', { id: did, doctor_id: did, doctor_name: v.name });
+          await emitAutomation('doctor', 'created', did);
           return redirect(`/admin/doctors/${did}/edit?ok=` + encodeURIComponent(`پزشک ثبت شد.${v.generatedPassword ? ' رمز موقت: ' + v.generatedPassword : ''}`));
         }
         const adminDoc = pathname.match(/^\/admin\/doctors\/(\d+)(?:\/(edit|schedules\/new|schedules\/(\d+)\/delete))?$/);
@@ -737,7 +787,12 @@ export function createApp({ db, dbPath }) {
         }
         const adminTrans = pathname.match(/^\/admin\/appointments\/(\d+)\/transition$/);
         if (adminTrans && req.method === 'POST') {
-          try { B.transitionAppointment(db, s, { actor: user, appointmentId: Number(adminTrans[1]), to: String(form.to || ''), reason: String(form.reason || ''), ip }); return redirect('/admin/calendar?ok=' + encodeURIComponent('وضعیت نوبت به‌روز شد.')); }
+          try {
+            const before = db.prepare('SELECT * FROM appointments WHERE id=?').get(Number(adminTrans[1]));
+            B.transitionAppointment(db, s, { actor: user, appointmentId: Number(adminTrans[1]), to: String(form.to || ''), reason: String(form.reason || ''), ip });
+            if (before && APPT_EVENT[form.to]) await emitAutomation('appointment', APPT_EVENT[form.to], before.id, before);
+            return redirect('/admin/calendar?ok=' + encodeURIComponent('وضعیت نوبت به‌روز شد.'));
+          }
           catch (e) { return redirect(`/admin/calendar?err=${encodeURIComponent(e.message)}`); }
         }
         const seriesCancelA = pathname.match(/^\/series\/(\d+)\/cancel$/);
@@ -780,10 +835,20 @@ export function createApp({ db, dbPath }) {
             setSetting(db, 'backup_enabled', form.backup_enabled ? '1' : '0', user.id);
             setSetting(db, 'backup_encrypt', form.backup_encrypt ? '1' : '0', user.id);
             setSetting(db, 'messenger_type', form.messenger_type === 'bale' ? 'bale' : 'telegram', user.id);
+            if (form.crm_currency !== undefined && CRM.CURRENCIES[form.crm_currency]) setSetting(db, 'crm_currency', form.crm_currency, user.id);
+            if (form.crm_currency_label !== undefined) setSetting(db, 'crm_currency_label', String(form.crm_currency_label).slice(0, 20), user.id);
+            setSetting(db, 'crm_workflows_enabled', form.crm_workflows_enabled ? '1' : '0', user.id);
+            setSetting(db, 'crm_auto_contact', form.crm_auto_contact ? '1' : '0', user.id);
+            if (form.insurance_remind_days !== undefined) setSetting(db, 'insurance_remind_days', String(intIn(form.insurance_remind_days, 0, 365, Number(s.insurance_remind_days || 30))), user.id);
+            if (form.crm_default_pipeline !== undefined) {
+              const dp = String(form.crm_default_pipeline || '');
+              const validDp = dp && db.prepare('SELECT id FROM pipelines WHERE id=?').get(Number(dp)) ? dp : '';
+              setSetting(db, 'crm_default_pipeline', validDp, user.id);
+            }
             if (form.messenger_token) setSetting(db, 'messenger_token_enc', encryptText(String(form.messenger_token).trim()), user.id, true);
             if (files.logo?.data?.length) {
               const v = validateUpload(files.logo);
-              if (!v.ok) return page(400, 'تنظیمات', V.settingsPage({ csrf, s: getSettings(db), maskedToken: BK.maskToken(getSettings(db).messenger_token_enc), holidays: holidaysWithNames(), doctors: doctorsList(), error: v.error }), '/admin/settings');
+              if (!v.ok) return page(400, 'تنظیمات', V.settingsPage({ csrf, s: getSettings(db), maskedToken: BK.maskToken(getSettings(db).messenger_token_enc), holidays: holidaysWithNames(), doctors: doctorsList(), pipelines: CRM.listPipelines(db), error: v.error }), '/admin/settings');
               fs.writeFileSync(path.join(uploadsDir, v.name), files.logo.data);
               setSetting(db, 'logo_path', v.name, user.id);
             }
@@ -792,7 +857,7 @@ export function createApp({ db, dbPath }) {
             return redirect('/admin/settings?ok=' + encodeURIComponent('تنظیمات ذخیره شد.'));
           }
           const holidays = holidaysWithNames();
-          return page(200, 'تنظیمات', V.settingsPage({ csrf, s, maskedToken: BK.maskToken(s.messenger_token_enc), holidays, doctors: doctorsList() }), '/admin/settings');
+          return page(200, 'تنظیمات', V.settingsPage({ csrf, s, maskedToken: BK.maskToken(s.messenger_token_enc), holidays, doctors: doctorsList(), pipelines: CRM.listPipelines(db) }), '/admin/settings');
         }
         if (pathname === '/admin/holidays/new' && req.method === 'POST') {
           if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', '');
@@ -853,25 +918,6 @@ export function createApp({ db, dbPath }) {
     }
 
     // ---------- توابع داخلی ----------
-    // بررسی‌های پیش‌نصب ویزارد: نسخه Node، پایگاه‌داده، قابلیت نوشتن پوشه‌ها و کلید امنیتی
-    function installChecks(db, dataDir, uploadsDir, backupsDir) {
-      const checks = [];
-      const [maj, min] = String(process.versions.node || '0.0').split('.').map(Number);
-      checks.push({ label: 'نسخه Node.js (≥ 22.5)', ok: maj > 22 || (maj === 22 && min >= 5), detail: `نصب‌شده: v${process.versions.node} — لازم: نسخه ۲۲.۵ یا بالاتر` });
-      let sqliteOk = false;
-      try { db.prepare('SELECT 1').get(); sqliteOk = true; } catch { /* پایگاه‌داده در دسترس نیست */ }
-      checks.push({ label: 'پایگاه‌داده SQLite داخلی (node:sqlite)', ok: sqliteOk, detail: sqliteOk ? 'در دسترس است' : 'در دسترس نیست؛ بررسی کنید Node با ماژول node:sqlite اجرا می‌شود' });
-      const writable = (dir, label) => {
-        try { const f = path.join(dir, '.write-test-' + Date.now()); fs.writeFileSync(f, 'ok'); fs.rmSync(f); return { label, ok: true, detail: dir }; }
-        catch { return { label, ok: false, detail: 'قابل نوشتن نیست: ' + dir }; }
-      };
-      checks.push(writable(dataDir, 'پوشه data (دیتابیس و قفل نصب)'));
-      checks.push(writable(uploadsDir, 'پوشه uploads (تصاویر)'));
-      checks.push(writable(backupsDir, 'پوشه backups (بکاپ)'));
-      const appKey = process.env.APP_KEY || '';
-      checks.push({ label: 'کلید امنیتی APP_KEY', ok: true, warn: !appKey, detail: appKey ? 'در محیط تنظیم شده است' : 'توصیه: در cPanel مقدار APP_KEY را تعیین کنید؛ در غیر این صورت مقدار پیش‌فرض امن نیست' });
-      return checks;
-    }
     function backOr(fallback) { const r = req.headers.referer || ''; try { const u = new URL(r); return (u.pathname + u.search) || fallback; } catch { return fallback; } }
     function autoTransitionScripts() { return ''; }
     function holidaysWithNames() {
@@ -938,7 +984,7 @@ export function createApp({ db, dbPath }) {
       if (selDocNum && gregDate) slots = B.freeSlots(db, selDocNum, gregDate, s);
       return V.bookingForm({ csrf, action: baseAction, doctors, animals: allowedAnimals, selectedDoctor, selectedAnimal: '', gregDate, jalaliDate: q.jalali_date ? String(q.jalali_date) : '', slots, vaccineTypes: vaccineTypes(), error: q.err ? String(q.err) : '', appt: null });
     }
-    function bookingPost({ actor, allowedAnimals, doctors, baseAction }) {
+    async function bookingPost({ actor, allowedAnimals, doctors, baseAction }) {
       const doctorId = Number(form.doctor_id), animalId = Number(form.animal_id);
       const animal = allowedAnimals.find(a => a.id === animalId) || animalEnriched('WHERE an.id=? AND an.deleted_at IS NULL', animalId)[0];
       const renderError = (message) => page(422, 'رزرو نوبت', V.bookingForm({ csrf, action: baseAction, doctors, animals: allowedAnimals, selectedDoctor: String(form.doctor_id || ''), selectedAnimal: String(form.animal_id || ''), gregDate: null, jalaliDate: String(form.jalali_date || ''), slots: [], vaccineTypes: vaccineTypes(), error: message, appt: null }), baseAction);
@@ -952,7 +998,8 @@ export function createApp({ db, dbPath }) {
           const body = `${V.seriesResultPage(res)}<div class="card"><form method="post" action="/series/${res.seriesId}/cancel" onsubmit="return confirm('کل سری واکسن لغو شود؟')">${csrfField(csrf)}<button class="btn danger" type="submit">لغو کل سری واکسن (${digits(res.seriesId)})</button></form><p><a class="btn secondary" href="${bookingSuccessPath(actor)}">مشاهده نوبت‌ها</a></p></div>`;
           return page(200, 'نتیجه سری واکسن', body, baseAction);
         }
-        B.createAppointment(db, s, { actor, doctorId, customerId: animal.customer_id, animalId, startsAtISO: form.starts_at, reason: String(form.reason || ''), bypassLimits: actor.role !== 'customer' });
+        const created = B.createAppointment(db, s, { actor, doctorId, customerId: animal.customer_id, animalId, startsAtISO: form.starts_at, reason: String(form.reason || ''), bypassLimits: actor.role !== 'customer' });
+        if (created?.id) await emitAutomation('appointment', 'created', created.id);
         return redirect(bookingSuccessPath(actor) + '?ok=' + encodeURIComponent('رزرو با موفقیت ثبت شد و در انتظار تأیید پزشک است.'));
       } catch (e) { return renderError(e.message); }
     }
