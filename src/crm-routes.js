@@ -77,6 +77,48 @@ export async function handleCrmRoutes(ctx) {
       : `${digits(res.created)} مخاطب جدید ساخته و ${digits(res.linked)} مورد پیوند شد.`;
     return flashRedirect(ctx, '/crm/contacts', msg), true;
   }
+  // خروجی CSV برای فهرست‌ها (هم‌فیلتر با صفحه، سازگار با Excel: BOM + CRLF)
+  const csvMatch = pathname.match(/^\/crm\/(contacts|leads|deals|tasks)\/export\.csv$/);
+  if (csvMatch) {
+    if (!perm('crm.view')) return ctx.errPage(403, 'دسترسی غیرمجاز', 'مجوز مشاهده CRM را ندارید.'), true;
+    const kind = csvMatch[1];
+    const base = `/crm/${kind}`;
+    ctx.audit(db, { actor: user, action: `crm.export.${kind}`, entityType: kind, ip: ctx.ip });
+    if (kind === 'contacts') {
+      const rows = C.listContacts(db, { q: String(q.q || ''), status: String(q.status || ''), limit: 5000 });
+      return ctx.sendCsv('crm-contacts.csv', [
+        ['شناسه', 'نام', 'شرکت', 'ایمیل', 'تلفن', 'عنوان شغلی', 'منبع', 'وضعیت', 'امتیاز', 'مسئول', 'مشتری کلینیک', 'تاریخ ایجاد', 'تاریخ شمسی'],
+        ...rows.map(c => [c.id, c.name, c.company_name || '', c.email || '', c.phone || '', c.job_title || '',
+          C.SOURCES[c.source] || c.source, C.CONTACT_STATUS[c.status] || c.status, c.score, c.owner_name || '',
+          c.customer_id || '', c.created_at || '', fmtJalali(c.created_at)]),
+      ]), true;
+    }
+    if (kind === 'leads') {
+      const rows = C.listLeads(db, { q: String(q.q || ''), status: String(q.status || ''), source: String(q.source || ''), limit: 5000 });
+      return ctx.sendCsv('crm-leads.csv', [
+        ['شناسه', 'نام', 'شرکت', 'ایمیل', 'تلفن', 'منبع', 'وضعیت', 'امتیاز', 'مسئول', 'مخاطب تبدیل', 'معامله تبدیل', 'تاریخ ایجاد', 'تاریخ شمسی'],
+        ...rows.map(l => [l.id, l.name, l.company_name || '', l.email || '', l.phone || '',
+          C.SOURCES[l.source] || l.source, C.LEAD_STATUS[l.status] || l.status, l.score, l.owner_name || '',
+          l.converted_contact_id || '', l.converted_deal_id || '', l.created_at || '', fmtJalali(l.created_at)]),
+      ]), true;
+    }
+    if (kind === 'deals') {
+      const rows = C.listDeals(db, { q: String(q.q || ''), status: String(q.status || ''), limit: 5000 });
+      return ctx.sendCsv('crm-deals.csv', [
+        ['شناسه', 'عنوان', 'مخاطب', 'شرکت', 'قیف', 'مرحله', 'مبلغ', 'واحد پول', 'وضعیت', 'احتمال', 'مسئول', 'تاریخ بستن', 'تاریخ بستن شمسی', 'تاریخ ایجاد'],
+        ...rows.map(d => [d.id, d.title, d.contact_name || '', d.company_name || '', d.pipeline_name || '', d.stage_name || '',
+          d.amount, d.currency, C.DEAL_STATUS[d.status] || d.status, d.probability, d.owner_name || '',
+          d.expected_close || '', d.expected_close ? fmtJalali(d.expected_close) : '', d.created_at || '']),
+      ]), true;
+    }
+    const rows = C.listTasks(db, { status: String(q.status || ''), assigneeId: q.assignee || null, limit: 5000 });
+    return ctx.sendCsv('crm-tasks.csv', [
+      ['شناسه', 'عنوان', 'وضعیت', 'اولویت', 'مسئول', 'موجودیت', 'شناسه موجودیت', 'سررسید', 'سررسید شمسی', 'عقب‌افتاده', 'تاریخ انجام'],
+      ...rows.map(t => [t.id, t.title, C.TASK_STATUS[t.status] || t.status, C.TASK_PRIORITY[t.priority] || t.priority,
+        t.assignee_name || '', t.entity_type || '', t.entity_id || '', t.due_at || '',
+        t.due_at ? fmtJalali(t.due_at) : '', t.is_overdue ? 'بله' : 'خیر', t.done_at || '']),
+    ]), true;
+  }
   if (pathname === '/crm/contacts') {
     const list = C.listContacts(db, { q: String(q.q || ''), status: String(q.status || ''), companyId: q.company ? Number(q.company) : null });
     return page(200, 'مخاطبین CRM', VC.contactsPage({ contacts: list, q: String(q.q || ''), status: String(q.status || ''), companies, users, csrf, canManage, unlinkedCustomers: C.countUnlinkedCustomers(db) }), '/crm/contacts'), true;

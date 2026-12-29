@@ -63,6 +63,7 @@
 | `/crm/contacts` | GET | فهرست/جستجو/فیلتر مخاطبین (`q`, `status`, `company`) |
 | `POST /crm/contacts/new` | POST | `name*`, `email`, `phone`, `job_title`, `company_id`, `owner_id`, `source`, `status`, `score`, `notes` |
 | `POST /crm/import-customers` | POST | ساخت/پیوند همه مشتریان کلینیک بدون مخاطب؛ پاسخ: redirect با پیام تعداد (`crm.manage`) |
+| `GET /crm/{contacts,leads,deals,tasks}/export.csv` | GET | خروجی CSV با همان فیلترهای فهرست؛ BOM + سرستون فارسی؛ نیازمند `crm.view` و ثبت در ممیزی |
 | `/crm/contacts/:id` | GET | پروفایل + معاملات + وظایف + برچسب + تایم‌لاین |
 | `POST /crm/contacts/:id/{note|tag|delete}` | POST | یادداشت (`kind`, `body`)، برچسب (`tag`)، حذف نرم |
 | `/crm/companies`, `POST /crm/companies/new`, `/crm/companies/:id`, `POST /crm/companies/:id/{delete}` | — | مدیریت شرکت‌ها |

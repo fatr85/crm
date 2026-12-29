@@ -486,9 +486,11 @@ export function listDeals(db, { q = '', status = '', ownerId = null, pipelineId 
   if (ownerId) { where.push('d.owner_id=?'); params.push(Number(ownerId)); }
   if (pipelineId) { where.push('d.pipeline_id=?'); params.push(Number(pipelineId)); }
   if (stageId) { where.push('d.stage_id=?'); params.push(Number(stageId)); }
-  return db.prepare(`SELECT d.*, ct.name AS contact_name, co.name AS company_name, u.name AS owner_name, st.name AS stage_name
+  return db.prepare(`SELECT d.*, ct.name AS contact_name, co.name AS company_name, u.name AS owner_name,
+      st.name AS stage_name, pl.name AS pipeline_name
     FROM deals d LEFT JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN companies co ON co.id=d.company_id
     LEFT JOIN users u ON u.id=d.owner_id LEFT JOIN pipeline_stages st ON st.id=d.stage_id
+    LEFT JOIN pipelines pl ON pl.id=d.pipeline_id
     WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC, d.id DESC LIMIT ?`).all(...params, Number(limit));
 }
 

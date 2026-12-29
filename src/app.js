@@ -298,7 +298,7 @@ export function createApp({ db, dbPath }) {
       // ---------- CRM عمومی و اتوماسیون (مجوزمحور، خارج از پنل‌های نقش) ----------
       {
         const perm = (p) => hasPerm(user, p);
-        const routeCtx = { db, user, csrf, s, page, redirect, send, errPage, form, q, pathname, req, ip, audit, perm };
+        const routeCtx = { db, user, csrf, s, page, redirect, send, errPage, form, q, pathname, req, ip, audit, perm, sendCsv };
         if (await handleCrmRoutes(routeCtx)) return;
         if (await handleAutomationRoutes(routeCtx)) return;
       }

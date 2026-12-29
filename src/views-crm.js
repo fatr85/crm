@@ -108,6 +108,7 @@ export function contactsPage({ contacts, q, status, companies, users, csrf, canM
       <label class="field"><span>وضعیت</span><select name="status"><option value="">همه</option>${Object.entries(C.CONTACT_STATUS).map(([k, v]) => `<option value="${k}" ${status === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
       <button class="btn secondary" type="submit">فیلتر</button>
       ${canManage ? `<button type="button" class="btn" data-open-modal="new-contact">+ مخاطب جدید</button>` : ''}
+      <a class="btn secondary" href="/crm/contacts/export.csv?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}">⬇ CSV</a>
     </form>
     ${canManage && unlinkedCustomers ? `<form method="post" action="/crm/import-customers" style="margin:0 0 10px" onsubmit="return confirm('${digits(unlinkedCustomers)} مشتری کلینیک هنوز مخاطب CRM ندارند. همه اضافه/پیوند شوند؟')">
       ${csrfField(csrf)}<button class="btn secondary" type="submit">⬇️ وارد کردن مشتریان کلینیک (${digits(unlinkedCustomers)})</button>
@@ -229,7 +230,8 @@ export function leadsPage({ leads, q, status, users, csrf, canManage, pipeline }
     <form method="get" class="toolbar"><label class="field"><span>جستجو</span><input name="q" value="${esc(q)}"></label>
       <label class="field"><span>وضعیت</span><select name="status"><option value="">همه</option>${Object.entries(C.LEAD_STATUS).map(([k, v]) => `<option value="${k}" ${status === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
       <button class="btn secondary" type="submit">فیلتر</button>
-      ${canManage ? `<button type="button" class="btn" data-open-modal="new-lead">+ سرنخ جدید</button>` : ''}</form>
+      ${canManage ? `<button type="button" class="btn" data-open-modal="new-lead">+ سرنخ جدید</button>` : ''}
+      <a class="btn secondary" href="/crm/leads/export.csv?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}">⬇ CSV</a></form>
     ${leads.length ? `<div class="tablewrap"><table><thead><tr><th>نام</th><th>تماس</th><th>منبع</th><th>وضعیت</th><th>امتیاز</th><th>مسئول</th><th class="no-print">اقدام</th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('سرنخی ثبت نشده است')}`)}
   ${canManage ? modal({ id: 'new-lead', title: 'سرنخ جدید', action: '/crm/leads/new', csrf, body: `<div class="formgrid">
       ${field('نام *', input('name', '', 'required maxlength="120"'))}
@@ -245,12 +247,12 @@ export function leadsPage({ leads, q, status, users, csrf, canManage, pipeline }
 
 // ================= معاملات =================
 export function dealsBoard({ stages, pipeline, pipelines, deals, q, status, currency, csrf, canManage, newDealHref }) {
-  const cols = stages.map(st => `<div class="kanban-col">
+  const cols = stages.map(st => `<div class="kanban-col" data-stage-id="${st.id}" aria-label="${esc(st.name)}">
       <div class="kanban-head" style="border-top:3px solid ${esc(st.color || '#0f766e')}">
         <strong>${esc(st.name)}</strong>
         <span class="hint">${digits(st.deals.length)} • ${money(st.total, currency)}</span>
       </div>
-      ${st.deals.map(d => `<article class="kanban-card">
+      ${st.deals.map(d => `<article class="kanban-card" ${canManage ? 'draggable="true"' : ''} data-deal-id="${d.id}">
         <a href="/crm/deals/${d.id}"><strong>${esc(d.title)}</strong></a>
         <div class="hint">${esc(d.contact_name || d.company_name || '—')}</div>
         <div style="font-size:13px;margin-top:4px">${money(d.amount, d.currency)}</div>
@@ -269,11 +271,51 @@ export function dealsBoard({ stages, pipeline, pipelines, deals, q, status, curr
         <label class="field"><span>وضعیت</span><select name="status"><option value="">همه</option>${Object.entries(C.DEAL_STATUS).map(([k, v]) => `<option value="${k}" ${status === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
         <label class="field"><span>جستجو</span><input name="q" value="${esc(q)}"></label>
         <button class="btn secondary" type="submit">فیلتر</button>
+        <a class="btn secondary" href="/crm/deals/export.csv?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}">⬇ CSV</a>
       </form>
       ${canManage ? `<a class="btn" href="${newDealHref}">+ معامله جدید</a>` : ''}
     </div>
   </div>
-  ${card(`برد معاملات — ${pipeline?.name || ''}`, `<div class="kanban">${cols}</div>`)}
+  ${card(`برد معاملات — ${pipeline?.name || ''}`, `<div class="kanban">${cols}</div>
+    ${canManage ? `<p class="hint no-print" style="margin-top:10px">کارت را با ماوس بکشید و روی ستون مقصد رها کنید (روی موبایل/کیبورد از منوی داخل کارت استفاده کنید).</p>
+    <script>
+    (function () {
+      var cols = document.querySelectorAll('.kanban [data-stage-id]');
+      var dragged = null;
+      document.querySelectorAll('.kanban-card[draggable="true"]').forEach(function (card) {
+        card.addEventListener('dragstart', function (e) {
+          dragged = card;
+          card.classList.add('dragging');
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/plain', card.getAttribute('data-deal-id')); } catch (_) {}
+        });
+        card.addEventListener('dragend', function () { card.classList.remove('dragging'); dragged = null; });
+      });
+      cols.forEach(function (col) {
+        col.addEventListener('dragover', function (e) {
+          if (!dragged) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          col.classList.add('drag-over');
+        });
+        col.addEventListener('dragleave', function () { col.classList.remove('drag-over'); });
+        col.addEventListener('drop', function (e) {
+          e.preventDefault();
+          col.classList.remove('drag-over');
+          if (!dragged) return;
+          var stageId = col.getAttribute('data-stage-id');
+          var dealId = dragged.getAttribute('data-deal-id');
+          if (!stageId || !dealId) return;
+          var f = document.createElement('form');
+          f.method = 'post';
+          f.action = '/crm/deals/' + dealId + '/stage';
+          var a = document.createElement('input'); a.type = 'hidden'; a.name = '_csrf'; a.value = ${JSON.stringify(String(csrf || '')).replace(/</g, '\\u003c')};
+          var b = document.createElement('input'); b.type = 'hidden'; b.name = 'stage_id'; b.value = stageId;
+          f.appendChild(a); f.appendChild(b); document.body.appendChild(f); f.submit();
+        });
+      });
+    })();
+    </script>` : ''}`)}
   ${card('فهرست معاملات', deals.length ? `<div class="tablewrap"><table><thead><tr><th>عنوان</th><th>مخاطب</th><th>مرحله</th><th>مبلغ</th><th>احتمال</th><th>وضعیت</th><th>مسئول</th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('معامله‌ای یافت نشد'))}`;
 }
 const TESTPROB = (d) => `${digits(d.probability)}٪`;
@@ -363,7 +405,8 @@ export function tasksPage({ tasks, users, csrf, canManage, filters, userId }) {
         <option value="${userId}" ${filters.assignee === String(userId) ? 'selected' : ''}>فقط من</option>
         ${users.filter(u => u.id !== userId).map(u => `<option value="${u.id}" ${filters.assignee === String(u.id) ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></label>
       <button class="btn secondary" type="submit">فیلتر</button>
-      ${canManage ? `<button type="button" class="btn" data-open-modal="new-task">+ وظیفه جدید</button>` : ''}</form>
+      ${canManage ? `<button type="button" class="btn" data-open-modal="new-task">+ وظیفه جدید</button>` : ''}
+      <a class="btn secondary" href="/crm/tasks/export.csv?status=${encodeURIComponent(filters.status)}&assignee=${encodeURIComponent(filters.assignee || '')}">⬇ CSV</a></form>
     ${tasks.length ? `<div class="tablewrap"><table><thead><tr><th>وظیفه</th><th>مهلت</th><th>اولویت</th><th>مسئول</th><th>مرتبط با</th><th class="no-print">اقدام</th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('وظیفه‌ای نیست')}
     <p class="hint">وظایف عقب‌افتاده با ورک‌فلوی «هشدار وظیفه عقب‌افتاده» قابل پیگیری خودکار هستند.</p>`)}
   ${canManage ? modal({ id: 'new-task', title: 'وظیفه جدید', action: '/crm/tasks/new', csrf, body: `<div class="formgrid">

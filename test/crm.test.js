@@ -187,3 +187,23 @@ test('تنظیمات CRM: واحد پول، قیف پیش‌فرض و کلید �
   // بازگردانی تنظیمات پیش‌فرض برای تست‌های بعدی
   ctx.db.prepare("UPDATE settings SET value='IRT' WHERE key='crm_currency'").run();
 });
+
+test('خروجی CSV فهرست‌های CRM با BOM، سرستون فارسی و فیلتر درست', async () => {
+  const rc = await admin.req('GET', '/crm/contacts/export.csv?status=active');
+  assert.equal(rc.status, 200);
+  assert.match(rc.headers.get('content-type') || '', /text\/csv/);
+  assert.match(rc.headers.get('content-disposition') || '', /crm-contacts\.csv/);
+  // BOM توسط fetch/TextDecoder حذف می‌شود، پس همان خط اول را می‌سنجیم
+  const [head, ...lines] = rc.text.split(/\r?\n/).filter(Boolean);
+  assert.match(head, /^شناسه,نام,شرکت/);
+  assert.ok(lines.length >= 1);
+  const rd = await admin.req('GET', '/crm/deals/export.csv');
+  assert.equal(rd.status, 200);
+  assert.match(rd.text, /عنوان,مخاطب,شرکت,قیف,مرحله,مبلغ/);
+  assert.match(rd.text, /قیف فروش اصلی/, 'نام قیف در خروجی باشد');
+  const rt = await admin.req('GET', '/crm/tasks/export.csv');
+  assert.match(rt.text, /عنوان,وضعیت,اولویت/);
+  // پزشک crm.view دارد و می‌تواند خروجی بگیرد؛ مشتری نه
+  assert.equal((await doctor.req('GET', '/crm/leads/export.csv')).status, 200);
+  assert.equal((await customer.req('GET', '/crm/contacts/export.csv')).status, 403);
+});

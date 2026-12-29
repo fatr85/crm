@@ -24,7 +24,7 @@
 ```bash
 npm start          # http://localhost:3000
 npm run seed       # داده نمایشی کلینیک + CRM + ۳ ورک‌فلو
-npm test           # ۷۰ تست خودکار
+npm test           # ۷۱ تست خودکار
 ```
 حساب‌های نمونه پس از `npm run seed`:
 - مدیر: `admin@clinic.local` / `admin123`
