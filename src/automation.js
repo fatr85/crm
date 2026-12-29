@@ -775,6 +775,24 @@ export const TEMPLATES = [
     ],
   },
   {
+    key: 'appointment_done_followup', name: 'پیگیری پس از ویزیت', entity: 'appointment', trigger_key: 'appointment.done',
+    description: 'پس از انجام ویزیت: وظیفه تماس پیگیری ۲۴ ساعته برای پذیرش و یادداشت در تایم‌لاین نوبت.',
+    match_mode: 'all', conditions: [],
+    actions: [
+      { type: 'create_task', params: { title: 'تماس پیگیری حال حیوان پس از ویزیت #{{id}}', due_hours: '24', priority: 'normal', assignee: '' } },
+      { type: 'log_activity', params: { kind: 'system', body: 'ویزیت انجام شد؛ ورک‌فلو پیگیری پس از ویزیت اجرا شد.' } },
+    ],
+  },
+  {
+    key: 'animal_new_welcome', name: 'خوش‌آمد حیوان جدید', entity: 'animal', trigger_key: 'animal.created',
+    description: 'با ثبت پرونده حیوان جدید: برچسب «تازه» و یادداشت خوش‌آمد در پرونده.',
+    match_mode: 'all', conditions: [],
+    actions: [
+      { type: 'add_tag', params: { name: 'تازه' } },
+      { type: 'log_activity', params: { kind: 'system', body: 'پرونده {{name}} ساخته شد؛ پیام خوش‌آمد ثبت شد.' } },
+    ],
+  },
+  {
     key: 'task_overdue_alert', name: 'هشدار وظیفه عقب‌افتاده', entity: 'task', trigger_key: 'task.overdue',
     description: 'وظیفه از موعد گذشته: اعلان به مسئول و افزایش اولویت به فوری.',
     match_mode: 'all', conditions: [],

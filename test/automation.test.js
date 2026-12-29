@@ -346,3 +346,24 @@ test('صف تأخیر: نمایش، اجرای فوری و لغو دستی از 
   assert.equal(run.processed, 1);
   assert.equal(ctx.db.prepare('SELECT status FROM workflow_queue WHERE id=?').get(item.id).status, 'done');
 });
+
+test('قالب‌های کلینیکی: «پیگیری پس از ویزیت» و «خوش‌آمد حیوان جدید» معتبر و قابل اجرا هستند', async () => {
+  const tplKeys = ['appointment_done_followup', 'animal_new_welcome'];
+  for (const key of tplKeys) {
+    const tpl = A.TEMPLATES.find(t => t.key === key);
+    assert.ok(tpl, `قالب ${key} وجود دارد`);
+    const v = A.validateWorkflowInput(A.templateToWorkflow(tpl));
+    assert.ok(!v.error, v.error);
+  }
+  const tpl = A.TEMPLATES.find(t => t.key === 'animal_new_welcome');
+  const wfId = A.createWorkflow(ctx.db, A.templateToWorkflow(tpl), null);
+  const cust = ctx.db.prepare("SELECT id FROM users WHERE role='customer' ORDER BY id LIMIT 1").get();
+  const info = ctx.db.prepare('INSERT INTO animals(customer_id,name,sex) VALUES(?,?,?)').run(cust.id, 'پنجی اتوماسیون', 'male');
+  const animalId = Number(info.lastInsertRowid);
+  const res = await A.trigger(ctx.db, { entityType: 'animal', event: 'created', entityId: animalId });
+  const run = res.runs.find(r => r.workflowId === wfId);
+  assert.equal(run.status, 'success');
+  const tags = ctx.db.prepare("SELECT t.name FROM entity_tags et JOIN tags t ON t.id=et.tag_id WHERE et.entity_type='animal' AND et.entity_id=?").all(animalId).map(t => t.name);
+  assert.ok(tags.includes('تازه'), 'برچسب «تازه» به حیوان خورده باشد');
+  assert.ok(ctx.db.prepare("SELECT COUNT(*) c FROM activities WHERE entity_type='animal' AND entity_id=?").get(animalId).c >= 1);
+});

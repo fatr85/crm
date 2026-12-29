@@ -75,13 +75,13 @@ async function main() {
     const admin = db.prepare("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1").get();
     CRM.ensurePipeline(db, {});
     CRM.crmDemoData(db, { ownerId: admin?.id ?? null });
-    for (const key of ['lead_welcome', 'high_value_deal', 'deal_won_celebrate']) {
+    for (const key of ['lead_welcome', 'high_value_deal', 'deal_won_celebrate', 'appointment_done_followup']) {
       const tpl = AUTO.TEMPLATES.find(t => t.key === key);
       if (tpl && !db.prepare('SELECT id FROM workflows WHERE template_key=?').get(key)) {
         AUTO.createWorkflow(db, AUTO.templateToWorkflow(tpl), admin?.id ?? null);
       }
     }
-    console.log('داده نمونه بارگذاری شد: admin@clinic.local / doctor@clinic.local / customer@clinic.local (+ CRM و ۳ ورک‌فلو)');
+    console.log('داده نمونه بارگذاری شد: admin@clinic.local / doctor@clinic.local / customer@clinic.local (+ CRM و ۴ ورک‌فلو)');
     process.exit(0);
   }
   if (mode === '--backup') {
