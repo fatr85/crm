@@ -255,3 +255,94 @@ test('تریگر نوبت: تأیید نوبت در پنل مدیر ورک‌ف�
   assert.equal(runs.length, 1);
   assert.equal(runs[0].status, 'success');
 });
+
+test('وب‌هوک ناموفق با تأخیر پلکانی در صف دوباره تلاش می‌شود', async () => {
+  const url = 'http://198.51.100.7/hook';   // TEST-NET-2: عمومی اما غیرقابل‌مسیریابی
+  const wfId = A.createWorkflow(ctx.db, {
+    name: 'وب‌هوک با تلاش مجدد', entity: 'contact', trigger_key: 'contact.created',
+    conditions_json: '[]',
+    actions_json: JSON.stringify([{ type: 'webhook', params: { url, retries: 2 } }]),
+    is_active: 1,
+  }, null);
+  const id = C.createContact(ctx.db, { name: 'مخاطب وب‌هوک', email: `hook.${Date.now()}@test.local` }, null);
+  A.setWebhookFetch(() => Promise.reject(new Error('boom')));
+  const res = await A.trigger(ctx.db, { entityType: 'contact', event: 'created', entityId: id });
+  const run = res.runs.find(r => r.workflowId === wfId);
+  assert.equal(run.status, 'partial', 'اجرای نیمه‌موفق چون تلاش مجدد صف شده است');
+  const q = ctx.db.prepare('SELECT * FROM workflow_queue WHERE workflow_id=?').all(wfId);
+  assert.equal(q.length, 1);
+  assert.equal(q[0].status, 'pending');
+  assert.equal(q[0].attempts, 1);
+  assert.match(q[0].last_error, /وب‌هوک/);
+  assert.ok(Date.parse(q[0].execute_at) > Date.now(), 'زمان اجرا در آینده باشد');
+  assert.ok(run.log.some(l => l.step === 'retry'), 'لاگ شامل مرحله تلاش مجدد باشد');
+
+  // اجرای صف: تلاش دوم انجام و چون هنوز ناموفق است، تلاش سوم صف می‌شود
+  ctx.db.prepare('UPDATE workflow_queue SET execute_at=? WHERE id=?').run(new Date(Date.now() - 1000).toISOString(), q[0].id);
+  await A.runQueue(ctx.db);
+  const items = ctx.db.prepare('SELECT * FROM workflow_queue WHERE workflow_id=? ORDER BY id').all(wfId);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].status, 'failed');
+  assert.equal(items[1].attempts, 2);
+
+  // تلاش چهارم نباید صف شود: سقف retries=2 → حداکثر ۳ تلاش
+  ctx.db.prepare('UPDATE workflow_queue SET execute_at=? WHERE id=?').run(new Date(Date.now() - 1000).toISOString(), items[1].id);
+  await A.runQueue(ctx.db);
+  assert.equal(ctx.db.prepare('SELECT COUNT(*) c FROM workflow_queue WHERE workflow_id=?').get(wfId).c, 2);
+  A.setWebhookFetch(null);
+});
+
+test('آدرس نامعتبر وب‌هوک (SSRF) اصلاً صف تلاش مجدد نمی‌شود', async () => {
+  const wfId = A.createWorkflow(ctx.db, {
+    name: 'وب‌هوک داخلی', entity: 'contact', trigger_key: 'contact.created',
+    conditions_json: '[]',
+    actions_json: JSON.stringify([{ type: 'webhook', params: { url: 'http://127.0.0.1:9/hook', retries: 3 } }]),
+    is_active: 1,
+  }, null);
+  const id = C.createContact(ctx.db, { name: 'مخاطب SSRF', email: `ssrf.${Date.now()}@test.local` }, null);
+  const res = await A.trigger(ctx.db, { entityType: 'contact', event: 'created', entityId: id });
+  assert.equal(res.runs.find(r => r.workflowId === wfId).status, 'failed');
+  assert.equal(ctx.db.prepare('SELECT COUNT(*) c FROM workflow_queue WHERE workflow_id=?').get(wfId).c, 0);
+});
+
+test('صف تأخیر: نمایش، اجرای فوری و لغو دستی از پنل مدیر', async () => {
+  const wfId = A.createWorkflow(ctx.db, {
+    name: 'تأخیر پنل صف', entity: 'contact', trigger_key: 'contact.created',
+    conditions_json: '[]',
+    actions_json: JSON.stringify([
+      { type: 'wait', params: { minutes: 30 } },
+      { type: 'log_activity', params: { kind: 'system', body: 'پس از تأخیر اجرا شد.' } },
+    ]),
+    is_active: 1,
+  }, null);
+  const id = C.createContact(ctx.db, { name: 'مخاطب صف', email: `queue.${Date.now()}@test.local` }, null);
+  await A.trigger(ctx.db, { entityType: 'contact', event: 'created', entityId: id });
+  const item = ctx.db.prepare('SELECT * FROM workflow_queue WHERE workflow_id=?').get(wfId);
+  assert.ok(item, 'آیتم صف ساخته شود');
+
+  const page = await admin.req('GET', '/automation/queue');
+  assert.equal(page.status, 200);
+  assert.match(page.text, /صف تأخیر/);
+  assert.match(page.text, new RegExp(`/automation/queue/${item.id}/retry`));
+  const stats = A.queueStats(ctx.db);
+  assert.ok(stats.pending >= 1);
+
+  // دسترسی غیرمدیر
+  assert.equal((await doctor.req('GET', '/automation/queue')).status, 403);
+
+  // لغو دستی
+  const cancel = await admin.postForm(`/automation/queue/${item.id}/cancel`, {}, '/automation/queue');
+  assert.equal(cancel.status, 302);
+  assert.equal(ctx.db.prepare('SELECT status FROM workflow_queue WHERE id=?').get(item.id).status, 'failed');
+  assert.match(ctx.db.prepare('SELECT last_error FROM workflow_queue WHERE id=?').get(item.id).last_error, /لغو دستی/);
+
+  // بازپخش: دوباره در انتظار و آماده اجرا
+  const retry = await admin.postForm(`/automation/queue/${item.id}/retry`, {}, '/automation/queue');
+  assert.equal(retry.status, 302);
+  const after = ctx.db.prepare('SELECT * FROM workflow_queue WHERE id=?').get(item.id);
+  assert.equal(after.status, 'pending');
+  assert.ok(Date.parse(after.execute_at) <= Date.now());
+  const run = await A.runQueue(ctx.db);
+  assert.equal(run.processed, 1);
+  assert.equal(ctx.db.prepare('SELECT status FROM workflow_queue WHERE id=?').get(item.id).status, 'done');
+});

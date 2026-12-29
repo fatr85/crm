@@ -62,6 +62,8 @@
 | `/crm` | GET | داشبورد CRM: KPI، قیف، وظایف، فعالیت‌ها، اجراهای اخیر (`?pipeline=`) |
 | `/crm/contacts` | GET | فهرست/جستجو/فیلتر مخاطبین (`q`, `status`, `company`) |
 | `POST /crm/contacts/new` | POST | `name*`, `email`, `phone`, `job_title`, `company_id`, `owner_id`, `source`, `status`, `score`, `notes` |
+| `/automation/queue` | GET | فهرست صف تأخیر/تلاش مجدد (`status=pending\|done\|failed`) |
+| `POST /automation/queue/:id/{retry\|cancel}` | POST | اجرای فوری یا لغو آیتم صف (فقط مدیر، ثبت در ممیزی) |
 | `POST /crm/import-customers` | POST | ساخت/پیوند همه مشتریان کلینیک بدون مخاطب؛ پاسخ: redirect با پیام تعداد (`crm.manage`) |
 | `GET /crm/{contacts,leads,deals,tasks}/export.csv` | GET | خروجی CSV با همان فیلترهای فهرست؛ BOM + سرستون فارسی؛ نیازمند `crm.view` و ثبت در ممیزی |
 | `/crm/contacts/:id` | GET | پروفایل + معاملات + وظایف + برچسب + تایم‌لاین |

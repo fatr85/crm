@@ -439,6 +439,24 @@ export async function handleAutomationRoutes(ctx) {
     return page(200, 'تاریخچه اجرای ورک‌فلوها', VA.runsPage({ runs, workflows: A.listWorkflows(db), filters: { workflow: q.workflow || '', status: q.status || '' }, csrf, canManage: true }), '/automation'), true;
   }
 
+  if (pathname === '/automation/queue') {
+    const status = ['pending', 'done', 'failed'].includes(String(q.status || '')) ? String(q.status) : 'pending';
+    return page(200, 'صف تأخیر و تلاش مجدد',
+      VA.queuePage({ items: A.listQueue(db, { status, limit: 200 }), stats: A.queueStats(db), status, csrf }), '/automation'), true;
+  }
+  const queueMatch = pathname.match(/^\/automation\/queue\/(\d+)\/(retry|cancel)$/);
+  if (queueMatch) {
+    const id = Number(queueMatch[1]);
+    if (queueMatch[2] === 'retry') {
+      A.retryQueueItem(db, id);
+      ctx.audit(db, { actor: user, action: 'automation.queue.retry', entityType: 'workflow_queue', entityId: id, ip: ctx.ip });
+      return flashRedirect(ctx, '/automation/queue', 'آیتم برای اجرای فوری آماده شد؛ با اجرای بعدی Cron اجرا می‌شود.'), true;
+    }
+    A.cancelQueueItem(db, id);
+    ctx.audit(db, { actor: user, action: 'automation.queue.cancel', entityType: 'workflow_queue', entityId: id, ip: ctx.ip });
+    return flashRedirect(ctx, '/automation/queue', 'آیتم صف لغو شد.'), true;
+  }
+
   if (pathname === '/automation/new') {
     const entity = String(q.entity || 'lead');
     if (req.method === 'GET') {

@@ -64,6 +64,7 @@ export function automationPage({ workflows, stats, existingTemplates, csrf, canM
   return `<div class="crm-tabs-wrap">
   <nav class="crm-tabs" aria-label="بخش‌های اتوماسیون">
     <a class="crm-tab active" href="/automation">⚙️ ورک‌فلوها</a>
+    <a class="crm-tab" href="/automation/queue">⏳ صف تأخیر</a>
     <a class="crm-tab" href="/automation/runs">📜 تاریخچه اجرا</a>
     <a class="crm-tab" href="/crm">↩️ بازگشت به CRM</a>
   </nav></div>
@@ -276,13 +277,47 @@ export function runsPage({ runs, workflows, filters, csrf, canManage }) {
     <td>${esc(r.entity_type)} #${digits(r.entity_id)}</td>
     <td class="hint">${fmtDate(r.started_at)}</td>
     <td><details><summary class="hint">${esc((JSON.parse(r.log_json || '[]')).length)} مرحله</summary><pre class="runlog">${esc(jsonPretty(r.log_json))}</pre></details></td></tr>`).join('');
-  return `<nav class="crm-tabs"><a class="crm-tab" href="/automation">⚙️ ورک‌فلوها</a><a class="crm-tab active" href="/automation/runs">📜 تاریخچه اجرا</a></nav>
+  return `<nav class="crm-tabs"><a class="crm-tab" href="/automation">⚙️ ورک‌فلوها</a><a class="crm-tab" href="/automation/queue">⏳ صف تأخیر</a><a class="crm-tab active" href="/automation/runs">📜 تاریخچه اجرا</a></nav>
   ${card('تاریخچه اجرای ورک‌فلوها', `<form method="get" class="toolbar" style="margin-top:8px">
       <label class="field"><span>ورک‌فلو</span><select name="workflow"><option value="">همه</option>${workflows.map(w => `<option value="${w.id}" ${String(filters.workflow) === String(w.id) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
       <label class="field"><span>وضعیت</span><select name="status"><option value="">همه</option>
         ${['success', 'partial', 'failed', 'skipped', 'dry_run'].map(s => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${esc({ success: 'موفق', partial: 'نیمه‌موفق', failed: 'ناموفق', skipped: 'رد شد', dry_run: 'آزمایشی' }[s])}</option>`).join('')}</select></label>
       <button class="btn secondary" type="submit">فیلتر</button></form>
     ${runs.length ? `<div class="tablewrap"><table><thead><tr><th>#</th><th>ورک‌فلو</th><th>وضعیت</th><th>تریگر</th><th>رکورد</th><th>زمان</th><th>لاگ</th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('اجرایی ثبت نشده است')}`)}`;
+}
+
+// ================= صف تأخیر و تلاش مجدد =================
+export function queuePage({ items, stats, status, csrf }) {
+  const rows = items.map(it => `<tr>
+    <td>#${digits(it.id)}</td>
+    <td>${esc(it.workflow_name || `#${it.workflow_id}`)}<div class="hint">${esc(it.entity_type)} #${digits(it.entity_id)}</div></td>
+    <td>${digits(countJson(it.actions_json))} اکشن</td>
+    <td>${fmtDate(it.execute_at)}</td>
+    <td>${digits(it.attempts)}</td>
+    <td>${it.status === 'pending' ? badge('در انتظار', 'badge-pending') : it.status === 'done' ? badge('انجام‌شده', 'badge-confirmed') : badge('ناموفق', 'badge-cancelled')}</td>
+    <td class="hint" style="max-width:260px">${esc(it.last_error || '—')}</td>
+    <td class="no-print">${it.status === 'pending' ? `<form method="post" action="/automation/queue/${it.id}/retry" style="display:inline">${csrfField(csrf)}<button class="btn small secondary" type="submit" title="اجرای فوری در نوبت بعدی Cron">↻ اجرا</button></form>
+      <form method="post" action="/automation/queue/${it.id}/cancel" style="display:inline" onsubmit="return confirm('این آیتم لغو شود؟')">${csrfField(csrf)}<button class="btn small danger" type="submit">لغو</button></form>`
+      : `<form method="post" action="/automation/queue/${it.id}/retry" style="display:inline">${csrfField(csrf)}<button class="btn small secondary" type="submit">↻ بازپخش</button></form>`}</td>
+  </tr>`).join('');
+  const tabs = `<nav class="crm-tabs"><a class="crm-tab" href="/automation">⚙️ ورک‌فلوها</a><a class="crm-tab active" href="/automation/queue">⏳ صف تأخیر</a><a class="crm-tab" href="/automation/runs">📜 تاریخچه اجرا</a></nav>`;
+  return `${tabs}
+  ${card('صف تأخیر و تلاش مجدد', `<div class="chips" style="margin:8px 0">
+      ${badge(`در انتظار: ${digits(stats.pending)}`, 'badge-pending')}
+      ${badge(`آماده اجرا: ${digits(stats.due)}`, 'badge-done')}
+      ${badge(`انجام‌شده: ${digits(stats.done)}`, 'badge-confirmed')}
+      ${badge(`ناموفق: ${digits(stats.failed)}`, 'badge-cancelled')}
+    </div>
+    <form method="get" class="toolbar">
+      <label class="field"><span>وضعیت</span><select name="status">
+        <option value="pending" ${status === 'pending' ? 'selected' : ''}>در انتظار</option>
+        <option value="failed" ${status === 'failed' ? 'selected' : ''}>ناموفق</option>
+        <option value="done" ${status === 'done' ? 'selected' : ''}>انجام‌شده</option>
+      </select></label>
+      <button class="btn secondary" type="submit">نمایش</button>
+    </form>
+    <p class="hint">آیتم‌های این صف با Cron (<code>npm run cron</code> یا <code>CRON_INTERNAL=1</code>) اجرا می‌شوند؛ دکمه «↻ اجرا» زمان اجرا را به «اکنون» می‌آورد و دکمه «بازپخش» آیتم‌های ناموفق/انجام‌شده را دوباره در انتظار می‌گذارد.</p>
+    ${items.length ? `<div class="tablewrap"><table><thead><tr><th>#</th><th>ورک‌فلو / رکورد</th><th>اقدام</th><th>زمان اجرا</th><th>تلاش</th><th>وضعیت</th><th>آخرین خطا</th><th class="no-print">عملیات</th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('آیتمی با این وضعیت نیست')}`)}`;
 }
 
 // ================= ویزارد نصب =================

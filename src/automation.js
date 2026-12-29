@@ -161,7 +161,10 @@ export const ACTION_CATALOG = {
     label: 'ایجاد معامله از مخاطب', hint: 'برای مخاطب/سرنخ، معامله می‌سازد',
     fields: [{ key: 'title', label: 'عنوان معامله' }, { key: 'amount', label: 'مبلغ', type: 'number' }, { key: 'stage_id', label: 'مرحله', type: 'stage' }],
   },
-  webhook: { label: 'فراخوانی وب‌هوک (POST)', hint: 'ارسال JSON به یک آدرس اینترنتی', fields: [{ key: 'url', label: 'آدرس وب‌هوک' }] },
+  webhook: {
+    label: 'فراخوانی وب‌هوک (POST)', hint: 'ارسال JSON به یک آدرس اینترنتی؛ در صورت خطا تا ۵ بار با فاصله زمانی دوباره تلاش می‌شود',
+    fields: [{ key: 'url', label: 'آدرس وب‌هوک' }, { key: 'retries', label: 'تعداد تلاش مجدد (۰-۵، پیش‌فرض ۲)', type: 'number' }],
+  },
   wait: { label: 'تأخیر', hint: 'اکشن‌های بعدی پس از این مدت اجرا می‌شوند', fields: [{ key: 'minutes', label: 'مدت (دقیقه)', type: 'number' }] },
 };
 
@@ -274,13 +277,17 @@ export function validateWebhookUrl(raw) {
   return { ok: true, url: u.toString() };
 }
 
+// برای تست‌پذیری: امکان جایگزینی fetch در تست‌ها (پیش‌فرض همان fetch سراسری است)
+let webhookFetch = (...args) => fetch(...args);
+export function setWebhookFetch(fn) { webhookFetch = typeof fn === 'function' ? fn : (...args) => fetch(...args); }
+
 async function callWebhook(url, payload) {
   const check = validateWebhookUrl(url);
   if (!check.ok) return { ok: false, error: check.error };
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 2500);
   try {
-    const res = await fetch(check.url, {
+    const res = await webhookFetch(check.url, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'vet-clinic-crm-workflow/2' },
       body: JSON.stringify(payload), signal: ctrl.signal,
     });
@@ -445,7 +452,7 @@ export async function executeAction(db, ctx, action, { dryRun = false } = {}) {
         entity: Object.fromEntries(Object.entries(entity).filter(([k]) => !['password_hash'].includes(k))),
         at: nowIso(),
       });
-      return res.ok ? { ok: true, detail: res.detail } : { ok: false, error: res.error };
+      return res.ok ? { ok: true, detail: res.detail } : { ok: false, error: res.error, retryable: true };
     }
     case 'wait': {
       const minutes = Math.max(1, Math.min(60 * 24 * 30, Number(p.minutes) || 10));
@@ -454,6 +461,30 @@ export async function executeAction(db, ctx, action, { dryRun = false } = {}) {
     default:
       return { ok: false, error: `نوع اکشن «${type}» پشتیبانی نمی‌شود.` };
   }
+}
+
+// ---------- تلاش مجدد وب‌هوک ----------
+// هر اکشن وب‌هوک می‌تواند param.retries (۰ تا ۵، پیش‌فرض ۲) داشته باشد. شکست شبکه‌ای/غیر‌۲xx
+// با تأخیر پلکانی در workflow_queue دوباره صف می‌شود؛ خطای اعتبارسنجی آدرس (SSRF) تکرار نمی‌شود.
+export function webhookRetryLimit(action) {
+  const raw = Number(action?.params?.retries ?? action?.retries);
+  const n = Number.isFinite(raw) ? Math.trunc(raw) : 2;
+  return Math.max(0, Math.min(5, n));
+}
+
+export function retryBackoffMinutes(attempt) {
+  return [2, 10, 30, 60, 120][Math.min(Math.max(attempt, 1) - 1, 4)];
+}
+
+function scheduleWebhookRetry(db, { wf, entityType, entityId, action, attempt, error }) {
+  if (attempt > webhookRetryLimit(action)) return null;
+  const delay = retryBackoffMinutes(attempt);
+  const executeAt = new Date(Date.now() + delay * 60000).toISOString();
+  const info = db.prepare(`INSERT INTO workflow_queue(workflow_id,entity_type,entity_id,actions_json,execute_at,attempts,last_error)
+    VALUES(?,?,?,?,?,?,?)`).run(
+    wf?.id ?? null, entityType, Number(entityId), JSON.stringify([action]), executeAt,
+    attempt, String(error || '').slice(0, 500));
+  return { id: Number(info.lastInsertRowid), delay, nextAttempt: attempt + 1, maxAttempts: webhookRetryLimit(action) + 1 };
 }
 
 // ---------- اجرای ورک‌فلو ----------
@@ -467,7 +498,7 @@ function insertRun(db, wf, triggerKey, entityType, entityId, status, log, starte
   return Number(info.lastInsertRowid);
 }
 
-export async function runWorkflow(db, wf, { entityType, entityId, event = '', before = null, actorId = null, dryRun = false } = {}) {
+export async function runWorkflow(db, wf, { entityType, entityId, event = '', before = null, actorId = null, dryRun = false, retryAttempt = 1 } = {}) {
   const started = nowIso();
   const entity = loadEntity(db, entityType, entityId);
   if (!entity) {
@@ -483,6 +514,8 @@ export async function runWorkflow(db, wf, { entityType, entityId, event = '', be
   }
 
   const actions = parseActions(wf.actions_json);
+  const attempt = Math.max(1, Number(retryAttempt) || 1);
+  const retryableFailures = [];
   if (!dryRun) {
     // اگر اکشن wait دیده شود، اجرای بقیه اکشن‌ها به صف می‌رود
     for (let i = 0; i < actions.length; i++) {
@@ -501,6 +534,7 @@ export async function runWorkflow(db, wf, { entityType, entityId, event = '', be
       try {
         const res = await executeAction(db, { db, entity, entityType, entityId, actorId, workflowName: wf.name, triggerKey: `${entityType}.${event}`, workflow: wf }, a, { dryRun: false });
         log.push({ step: `action:${i + 1}`, action: a?.type, ok: res.ok, detail: res.detail || '', error: res.error || '' });
+        if (!res.ok && res.retryable) retryableFailures.push({ action: a, error: res.error });
       } catch (e) {
         log.push({ step: `action:${i + 1}`, action: a?.type, ok: false, error: String(e.message || e) });
       }
@@ -519,7 +553,18 @@ export async function runWorkflow(db, wf, { entityType, entityId, event = '', be
 
   const actionLogs = log.filter(l => l.action);
   const okCount = actionLogs.filter(l => l.ok).length;
-  const status = actionLogs.length === 0 ? 'success' : okCount === actionLogs.length ? 'success' : okCount === 0 ? 'failed' : 'partial';
+  let status = actionLogs.length === 0 ? 'success' : okCount === actionLogs.length ? 'success' : okCount === 0 ? 'failed' : 'partial';
+  if (!dryRun && retryableFailures.length) {
+    let scheduled = 0;
+    for (const fail of retryableFailures) {
+      const plan = scheduleWebhookRetry(db, { wf, entityType, entityId, action: fail.action, attempt, error: fail.error });
+      if (plan) {
+        scheduled++;
+        log.push({ step: 'retry', action: 'webhook', ok: true, detail: `تلاش ${plan.nextAttempt} از ${plan.maxAttempts} در ${plan.delay} دقیقه دیگر صف شد.` });
+      }
+    }
+    if (scheduled) status = status === 'success' ? 'partial' : status === 'failed' ? 'partial' : status;
+  }
   const runId = insertRun(db, wf, `${entityType}.${event}`, entityType, entityId, dryRun ? 'dry_run' : status, log, started);
   if (!dryRun) {
     db.prepare('UPDATE workflows SET run_count=run_count+1, last_run_at=? WHERE id=?').run(nowIso(), wf.id);
@@ -554,10 +599,15 @@ export async function runQueue(db, { limit = 50 } = {}) {
     const entity = loadEntity(db, item.entity_type, item.entity_id);
     const started = nowIso();
     const log = [{ step: 'queue', ok: true, detail: `اجرای ${actions.length} اکشن صف‌شده` }];
+    const attempt = Number(item.attempts || 0) + 1;
     for (let i = 0; i < actions.length; i++) {
       try {
         const res = await executeAction(db, { db, entity: entity || {}, entityType: item.entity_type, entityId: item.entity_id, actorId: null, workflowName: wf.name, workflow: wf }, actions[i], { dryRun: false });
         log.push({ step: `queued:${i + 1}`, action: actions[i]?.type, ok: res.ok, detail: res.detail || '', error: res.error || '' });
+        if (!res.ok && res.retryable) {
+          const plan = scheduleWebhookRetry(db, { wf, entityType: item.entity_type, entityId: item.entity_id, action: actions[i], attempt, error: res.error });
+          if (plan) log.push({ step: 'retry', action: 'webhook', ok: true, detail: `تلاش ${plan.nextAttempt} از ${plan.maxAttempts} در ${plan.delay} دقیقه دیگر صف شد.` });
+        }
       } catch (e) {
         log.push({ step: `queued:${i + 1}`, action: actions[i]?.type, ok: false, error: String(e.message || e) });
       }
@@ -569,6 +619,35 @@ export async function runQueue(db, { limit = 50 } = {}) {
     bad ? failed++ : done++;
   }
   return { processed: due.length, done, failed };
+}
+
+// ---------- مدیریت صف تأخیر/تلاش مجدد (برای پنل مدیر) ----------
+export function listQueue(db, { status = 'pending', limit = 100 } = {}) {
+  const where = ["1=1"]; const params = [];
+  if (['pending', 'done', 'failed'].includes(status)) { where.push('qu.status=?'); params.push(status); }
+  return db.prepare(`SELECT qu.*, w.name AS workflow_name FROM workflow_queue qu
+    LEFT JOIN workflows w ON w.id=qu.workflow_id WHERE ${where.join(' AND ')}
+    ORDER BY qu.execute_at, qu.id LIMIT ?`).all(...params, Number(limit));
+}
+
+export function queueStats(db) {
+  const rows = db.prepare("SELECT status, COUNT(*) c FROM workflow_queue GROUP BY status").all();
+  const out = { pending: 0, done: 0, failed: 0, due: 0 };
+  for (const r of rows) out[r.status] = r.c;
+  out.due = db.prepare("SELECT COUNT(*) c FROM workflow_queue WHERE status='pending' AND execute_at<=?").get(nowIso()).c;
+  return out;
+}
+
+export function retryQueueItem(db, id) {
+  const item = db.prepare('SELECT * FROM workflow_queue WHERE id=?').get(Number(id));
+  if (!item) throw new Error('آیتم صف یافت نشد.');
+  db.prepare("UPDATE workflow_queue SET status='pending', execute_at=?, last_error='' WHERE id=?").run(new Date(Date.now() - 1000).toISOString(), Number(id));
+  return item;
+}
+
+export function cancelQueueItem(db, id) {
+  const info = db.prepare("UPDATE workflow_queue SET status='failed', last_error='لغو دستی توسط مدیر' WHERE id=? AND status='pending'").run(Number(id));
+  return Number(info.changes || 0) > 0;
 }
 
 // تست خشک برای دکمه «اجرای آزمایشی»
