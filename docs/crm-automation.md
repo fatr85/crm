@@ -43,6 +43,10 @@
 | موجودیت | رخدادها |
 |---|---|
 | مخاطب | `created`, `updated`, `status_changed` |
+| فعالیت مشتری (`customer_activity`) | `created` |
+| پرونده پزشکی (`medical_record`) | `created` |
+| مدرک دامی (`insurance`) | `expiring` (روزانه با Cron) |
+| پزشک (`doctor`) | `created` |
 | سرنخ | `created`, `updated`, `status_changed`, `converted` |
 | معامله | `created`, `updated`, `stage_changed`, `won`, `lost` |
 | وظیفه | `created`, `completed`, `overdue` (از Cron) |
@@ -60,6 +64,8 @@
 | نوع | کار | پارامترها |
 |---|---|---|
 | `notify` | اعلان درون‌سامانه | `role` یا `user_id`, `title`, `body` |
+| `notify_customer` | اعلان به مشتریِ رکورد (از `customer_id` یا حیوانِ رکورد) | `title`, `body` |
+| `notify_doctor` | اعلان به پزشکِ رکورد | `title`, `body` |
 | `notify_owner` | اعلان به مسئول رکورد | `title`, `body` |
 | `assign_owner` | انتساب مالک/مسئول | `user_id` |
 | `set_field` | تغییر مقدار فیلد مجاز | `field`, `value` |
@@ -96,3 +102,9 @@
 
 ## ۵) شاخص‌ها
 داشبورد CRM این‌ها را نشان می‌دهد: تعداد و ارزش معاملات باز، معاملات برنده و نرخ برد، تعداد مخاطب/شرکت، سرنخ‌های در جریان، وظایف باز و عقب‌افتاده، قیف مرحله‌به‌مرحله، آخرین فعالیت‌ها و آخرین اجراهای ورک‌فلو.
+
+## فعالیت‌های CRM مشتری
+مدیر و پذیرش می‌توانند در پرونده هر مشتری فعالیت از نوع تماس/پیام/یادداشت/پیگیری/جلسه ثبت کنند (`customer_activities`). هر ثبت، رویداد `customer_activity.created` را با شناسه همان فعالیت اجرا می‌کند و در ممیزی (`customer.activity`) ثبت می‌شود.
+
+## هشدار انقضای بیمه/شناسنامه دامی
+`runInsuranceReminders` در هر اجرای Cron مدارکی را که تا `insurance_remind_days` روز آینده منقضی می‌شوند پیدا می‌کند و برای هر مدرک رویداد `insurance.expiring` را **یک‌بار در روز** اجرا می‌کند (بر اساس `workflow_runs`). قالب آماده «هشدار انقضای بیمه» به مشتری و مدیران اعلان می‌دهد.

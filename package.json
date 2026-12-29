@@ -1,6 +1,6 @@
 {
   "name": "vet-clinic-crm",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "description": "CRM فارسی با موتور اکشن/ورک‌فلو و ویزارد نصب آسان، به‌همراه مدیریت کلینیک دامپزشکی و پت‌شاپ (Node.js، بدون وابستگی خارجی)",
   "private": true,
   "engines": {

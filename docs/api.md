@@ -64,6 +64,8 @@
 | `POST /crm/contacts/new` | POST | `name*`, `email`, `phone`, `job_title`, `company_id`, `owner_id`, `source`, `status`, `score`, `notes` |
 | `/automation/queue` | GET | فهرست صف تأخیر/تلاش مجدد (`status=pending\|done\|failed`) |
 | `POST /automation/queue/:id/{retry\|cancel}` | POST | اجرای فوری یا لغو آیتم صف (فقط مدیر، ثبت در ممیزی) |
+| `POST /admin/customers/:id/activities` | POST | ثبت فعالیت CRM مشتری: `kind` (call/message/note/followup/meeting)، `subject*`، `body` — مدیر/پذیرش؛ اجرای تریگر `customer_activity.created` |
+| `POST /admin/customers/:id/activities` | POST | ثبت فعالیت CRM مشتری: `kind` (call/message/note/followup/meeting)، `subject*`، `body` — مدیر/پذیرش؛ اجرای تریگر `customer_activity.created` |
 | `POST /crm/import-customers` | POST | ساخت/پیوند همه مشتریان کلینیک بدون مخاطب؛ پاسخ: redirect با پیام تعداد (`crm.manage`) |
 | `GET /crm/{contacts,leads,deals,tasks}/export.csv` | GET | خروجی CSV با همان فیلترهای فهرست؛ BOM + سرستون فارسی؛ نیازمند `crm.view` و ثبت در ممیزی |
 | `/crm/contacts/:id` | GET | پروفایل + معاملات + وظایف + برچسب + تایم‌لاین |

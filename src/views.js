@@ -29,26 +29,6 @@ ${error ? `<div class="err" role="alert">${esc(error)}</div>` : ''}
 </main></body></html>`;
 }
 
-export function installPage({ settings, error = '' }) {
-  return `<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>نصب سامانه</title><style>body{font-family:'Vazirmatn',Tahoma,sans-serif;background:#f4f6f5;display:flex;justify-content:center;padding:20px;color:#1f2937}
-.card{background:#fff;border-radius:16px;padding:26px;max-width:560px;width:100%}label{display:block;font-size:13px;font-weight:600;margin:10px 0 4px}
-input{width:100%;padding:10px;border:1px solid #e5e7eb;border-radius:10px;font-family:inherit}button{width:100%;padding:12px;background:#0f766e;color:#fff;border:0;border-radius:10px;margin-top:18px;font-family:inherit;cursor:pointer}
-.err{background:#fee2e2;color:#7f1d1d;padding:10px;border-radius:10px}.hint{color:#6b7280;font-size:12px}</style></head>
-<body><main class="card"><h1>🔧 نصب سامانه ${esc(settings?.app_name || '')}</h1>
-<p class="hint">این ویزارد فقط پیش از نصب فعال است و پس از تکمیل با قفل فایل/تنظیم غیرفعال می‌شود. رمز مدیر را قوی انتخاب کنید.</p>
-${error ? `<div class="err" role="alert">${esc(error)}</div>` : ''}
-<form method="post" action="/install">
-<label>نام کلینیک</label><input name="clinic_name" required value="کلینیک دامپزشکی مهر">
-<label>نام مدیر</label><input name="admin_name" required value="مدیر کلینیک">
-<label>ایمیل مدیر</label><input name="admin_email" type="email" required>
-<label>رمز عبور مدیر (حداقل ۸ حرف)</label><input name="admin_password" type="password" required minlength="8">
-<label>تکرار رمز عبور</label><input name="admin_password2" type="password" required minlength="8">
-<label style="font-weight:400"><input type="checkbox" name="seed_demo" value="1" checked style="width:auto"> بارگذاری داده نمونه (گونه‌ها، پزشکان و مشتری نمونه) برای شروع سریع</label>
-<button type="submit">ایجاد کلینیک و مدیر اولیه</button>
-</form></main></body></html>`;
-}
-
 // کارت حیوان (مشترک)
 export function animalCard(a, { detailHref = null, csrf = '', canEdit = false, editModalId = null } = {}) {
   const photo = a.photo_path ? `<img class="photo" src="/animals/${a.id}/photo" alt="عکس ${esc(a.name)}">` : `<div class="photo" style="display:flex;align-items:center;justify-content:center;font-size:52px" aria-hidden="true">🐾</div>`;
@@ -504,6 +484,7 @@ export function settingsPage({ csrf, s, maskedToken, holidays = [], doctors = []
     ${field('واحد پول', select('crm_currency', Object.entries(CRM_CURRENCIES).map(([k, v]) => ({ value: k, label: v })), s.crm_currency || 'IRT'))}
     ${field('برچسب نمایشی پول', input('crm_currency_label', s.crm_currency_label || '', 'maxlength="20"'))}
     ${field('قیف پیش‌فرض', select('crm_default_pipeline', [{ value: '', label: '— خودکار —' }, ...pipelines.map(p => ({ value: p.id, label: p.name }))], s.crm_default_pipeline || ''))}
+    ${field('پنجره هشدار انقضای بیمه/شناسنامه (روز)', `<input type="number" name="insurance_remind_days" min="0" max="365" value="${esc(s.insurance_remind_days || '30')}">`, 'Cron روزانه مدارکی را که تا این تعداد روز منقضی می‌شوند هشدار می‌دهد')}
   </div>
   <label style="font-weight:400;display:block;margin-top:8px"><input type="checkbox" name="crm_workflows_enabled" value="1" ${s.crm_workflows_enabled === '1' ? 'checked' : ''} style="width:auto"> موتور اتوماسیون فعال باشد (خاموش‌کردن، اجرای همه ورک‌فلوها را متوقف می‌کند)</label>
   <label style="font-weight:400;display:block;margin-top:6px"><input type="checkbox" name="crm_auto_contact" value="1" ${s.crm_auto_contact === '1' ? 'checked' : ''} style="width:auto"> با ثبت هر مشتری کلینیک، مخاطب CRM به‌صورت خودکار ساخته و پیوند شود</label>
@@ -616,3 +597,20 @@ export function notFoundPage() {
   return `<div class="card">${emptyState('صفحه یافت نشد (404)', 'ممکن است دسترسی شما به این داده مجاز نباشد یا نشانی تغییر کرده باشد.')}</div>`;
 }
 export { apptTitle };
+
+// ---------- ویزارد نصب چندمرحله‌ای ----------
+// مراحل: ۱) بررسی پیش‌نیازها ۲) کلینیک و مدیر ۳) تنظیمات نوبت‌دهی ۴) داده نمونه و تأیید
+// بدون JavaScript همه مراحل نمایش داده می‌شوند (fallback)؛ با JavaScript یک مرحله در هر زمان.
+export function customerActivitiesCard({ csrf, customerId, activities = [] }) {
+  const KIND = { call: '📞 تماس', message: '💬 پیام', note: '📝 یادداشت', followup: '🔔 پیگیری', meeting: '🤝 جلسه' };
+  return `<div class="card"><h2 class="section">📇 فعالیت‌های CRM این مشتری</h2>
+  ${activities.length ? `<ul>${activities.map(a => `<li><strong>${esc(KIND[a.kind] || a.kind)}</strong> — ${esc(a.subject)} <span class="hint">(${esc(fmtJalali(a.created_at, { withTime: true }))}${a.created_by_name ? '، ' + esc(a.created_by_name) : ''})</span>${a.body ? `<div class="hint">${esc(a.body)}</div>` : ''}</li>`).join('')}</ul>` : '<p class="hint">هنوز فعالیتی ثبت نشده است.</p>'}
+  <form method="post" action="/admin/customers/${customerId}/activities">${csrfField(csrf)}
+    <div class="formgrid">
+      ${field('نوع', select('kind', [{ value: 'call', label: 'تماس' }, { value: 'message', label: 'پیام' }, { value: 'note', label: 'یادداشت' }, { value: 'followup', label: 'پیگیری' }, { value: 'meeting', label: 'جلسه' }], 'note'))}
+      ${field('موضوع *', input('subject', '', 'required maxlength="150"'))}
+    </div>
+    ${field('شرح', textarea('body', '', 'rows="2" maxlength="1000"'))}
+    <button class="btn small" type="submit">ثبت فعالیت</button>
+  </form></div>`;
+}

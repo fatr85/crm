@@ -68,6 +68,7 @@ erDiagram
 | `workflows` | `name, entity, trigger_key, conditions_json, match_mode, actions_json, is_active, template_key, run_count, last_run_at` | `CHECK entity IN (...)` |
 | `workflow_runs` | `workflow_id, workflow_name, trigger_key, entity_type, entity_id, status(success/partial/failed/skipped/dry_run), log_json, started_at, duration_ms` | تاریخچه اجرا (حداکثر ۲۰۰۰ رکورد) |
 | `workflow_queue` | `workflow_id, run_id, actions_json, execute_at, attempts, status` | اکشن‌های تأخیری (`wait`) |
+| `customer_activities` | فعالیت‌های CRM مشتری (تماس/پیام/یادداشت/پیگیری/جلسه) با `customer_id`, `kind`, `subject`, `body`, `created_by` |
 | `install_sessions` | `id, step, data_json` | وضعیت ویزارد نصب |
 
 ایندکس‌ها: `(company_id, deleted_at)`، `(status, deleted_at)` برای مخاطب/سرنخ، `(pipeline_id, stage_id, deleted_at)` و `(owner_id, status)` برای معامله، `(status, due_at)` و `(assignee_id, status)` برای وظیفه، `(entity_type, entity_id, id)` برای فعالیت و `(status, execute_at)` برای صف اتوماسیون.

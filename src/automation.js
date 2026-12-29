@@ -1,5 +1,6 @@
 // موتور اتوماسیون CRM: تریگر → شرط → اکشن، با اجرای واقعی، لاگ اجرا، تست خشک و صف تأخیر.
 import { nowIso } from './util.js';
+import { tehranDateStr, addDays } from './time.js';
 import * as C from './crm.js';
 
 // ---------- کاتالوگ تریگرها ----------
@@ -53,6 +54,26 @@ export const TRIGGERS = [
   {
     entity: 'customer', label: 'مشتری', events: [
       { key: 'created', label: 'مشتری جدید ثبت شد' },
+    ],
+  },
+  {
+    entity: 'customer_activity', label: 'فعالیت مشتری', events: [
+      { key: 'created', label: 'فعالیت/یادداشت مشتری ثبت شد' },
+    ],
+  },
+  {
+    entity: 'medical_record', label: 'پرونده پزشکی', events: [
+      { key: 'created', label: 'ویزیت/پرونده پزشکی ثبت شد' },
+    ],
+  },
+  {
+    entity: 'insurance', label: 'مدرک دامی (بیمه/شناسنامه)', events: [
+      { key: 'expiring', label: 'نزدیک شدن انقضا (روزانه با Cron)' },
+    ],
+  },
+  {
+    entity: 'doctor', label: 'پزشک', events: [
+      { key: 'created', label: 'پزشک جدید ثبت شد' },
     ],
   },
 ];
@@ -125,12 +146,42 @@ export const FIELDS = {
     { key: 'email', label: 'ایمیل', type: 'text' },
     { key: 'phone', label: 'تلفن', type: 'text' },
   ],
+  customer_activity: [
+    { key: 'kind', label: 'نوع', type: 'select', options: { call: 'تماس', message: 'پیام', note: 'یادداشت', followup: 'پیگیری', meeting: 'جلسه' } },
+    { key: 'subject', label: 'موضوع', type: 'text' },
+    { key: 'body', label: 'متن', type: 'text' },
+    { key: 'customer_id', label: 'شناسه مشتری', type: 'number' },
+  ],
+  medical_record: [
+    { key: 'title', label: 'عنوان', type: 'text' },
+    { key: 'diagnosis', label: 'تشخیص', type: 'text' },
+    { key: 'doctor_id', label: 'شناسه پزشک', type: 'number' },
+    { key: 'animal_id', label: 'شناسه حیوان', type: 'number' },
+  ],
+  insurance: [
+    { key: 'kind', label: 'نوع مدرک', type: 'select', options: { insurance: 'بیمه', passport: 'شناسنامه دامی' } },
+    { key: 'expires_on', label: 'تاریخ انقضا', type: 'text' },
+    { key: 'animal_id', label: 'شناسه حیوان', type: 'number' },
+  ],
+  doctor: [
+    { key: 'name', label: 'نام', type: 'text' },
+    { key: 'email', label: 'ایمیل', type: 'text' },
+    { key: 'phone', label: 'تلفن', type: 'text' },
+  ],
 };
 
 export const ACTION_CATALOG = {
   notify: {
     label: 'اعلان درون‌سامانه', hint: 'اعلان برای یک نقش یا یک کاربر مشخص',
     fields: [{ key: 'role', label: 'نقش گیرنده', type: 'role' }, { key: 'title', label: 'عنوان اعلان' }, { key: 'body', label: 'متن اعلان' }],
+  },
+  notify_customer: {
+    label: 'اعلان به مشتریِ رکورد', hint: 'گیرنده از customer_id رکورد (نوبت/حیوان/پرونده/مدرک) خوانده می‌شود',
+    fields: [{ key: 'title', label: 'عنوان اعلان' }, { key: 'body', label: 'متن اعلان' }],
+  },
+  notify_doctor: {
+    label: 'اعلان به پزشکِ رکورد', hint: 'گیرنده از doctor_id رکورد خوانده می‌شود',
+    fields: [{ key: 'title', label: 'عنوان اعلان' }, { key: 'body', label: 'متن اعلان' }],
   },
   notify_owner: {
     label: 'اعلان به مسئول رکورد', hint: 'اعلان برای owner_id همان رکورد',
@@ -251,10 +302,14 @@ export function renderTemplate(text, entity = {}) {
 }
 
 function loadEntity(db, entityType, entityId) {
-  const table = { contact: 'contacts', lead: 'leads', deal: 'deals', task: 'tasks', appointment: 'appointments', animal: 'animals', customer: 'users' }[entityType];
+  const table = {
+    contact: 'contacts', lead: 'leads', deal: 'deals', task: 'tasks', appointment: 'appointments',
+    animal: 'animals', customer: 'users', customer_activity: 'customer_activities',
+    medical_record: 'medical_records', insurance: 'insurances', doctor: 'users',
+  }[entityType];
   if (!table || !entityId) return null;
   try {
-    const extra = entityType === 'customer' ? ' AND role=\'customer\'' : '';
+    const extra = entityType === 'customer' ? ' AND role=\'customer\'' : entityType === 'doctor' ? ' AND role=\'doctor\'' : '';
     return db.prepare(`SELECT * FROM ${table} WHERE id=?${extra}`).get(Number(entityId)) || null;
   } catch { return null; }
 }
@@ -295,6 +350,26 @@ async function callWebhook(url, payload) {
   } catch (e) {
     return { ok: false, error: `فراخوانی وب‌هوک ناموفق بود: ${e.name === 'AbortError' ? 'مهلت پاسخ تمام شد' : e.message}` };
   } finally { clearTimeout(timer); }
+}
+
+function recipientCustomerId(db, entity) {
+  if (!entity) return null;
+  if (entity.customer_id) return Number(entity.customer_id);
+  if (entity.animal_id) {
+    const row = db.prepare('SELECT customer_id FROM animals WHERE id=?').get(Number(entity.animal_id));
+    return row?.customer_id ? Number(row.customer_id) : null;
+  }
+  return null;
+}
+
+function recipientDoctorId(db, entity, entityType) {
+  if (!entity) return null;
+  if (entity.doctor_id) return Number(entity.doctor_id);
+  if (entityType === 'animal' && entity.id) {
+    const row = db.prepare('SELECT doctor_id FROM medical_records WHERE animal_id=? ORDER BY id DESC LIMIT 1').get(Number(entity.id));
+    return row?.doctor_id ? Number(row.doctor_id) : null;
+  }
+  return null;
 }
 
 function notifyRole(db, role, title, body) {
@@ -369,6 +444,22 @@ export async function executeAction(db, ctx, action, { dryRun = false } = {}) {
         return { ok: true, detail: `اعلان برای کاربر #${p.user_id} ثبت شد.` };
       }
       return { ok: false, error: 'گیرنده اعلان مشخص نیست.' };
+    }
+    case 'notify_customer': {
+      const uid = recipientCustomerId(db, entity);
+      if (!uid) return { ok: false, error: 'مشتری مرتبط با این رکورد مشخص نیست؛ اعلان ارسال نشد.' };
+      if (dryRun) return { ok: true, detail: `شبیه‌سازی اعلان به مشتری #${uid}` };
+      db.prepare('INSERT INTO notifications(user_id,title,body) VALUES(?,?,?)')
+        .run(uid, (t(p.title) || 'اعلان اتوماسیون').slice(0, 200), t(p.body).slice(0, 1000));
+      return { ok: true, detail: `اعلان برای مشتری #${uid} ثبت شد.` };
+    }
+    case 'notify_doctor': {
+      const uid = recipientDoctorId(db, entity, entityType);
+      if (!uid) return { ok: false, error: 'پزشک مرتبط با این رکورد مشخص نیست؛ اعلان ارسال نشد.' };
+      if (dryRun) return { ok: true, detail: `شبیه‌سازی اعلان به پزشک #${uid}` };
+      db.prepare('INSERT INTO notifications(user_id,title,body) VALUES(?,?,?)')
+        .run(uid, (t(p.title) || 'اعلان اتوماسیون').slice(0, 200), t(p.body).slice(0, 1000));
+      return { ok: true, detail: `اعلان برای پزشک #${uid} ثبت شد.` };
     }
     case 'notify_owner': {
       const uid = ownerOf(entityType, entity);
@@ -650,6 +741,31 @@ export function cancelQueueItem(db, id) {
   return Number(info.changes || 0) > 0;
 }
 
+// ---------- هشدار انقضای بیمه/شناسنامه دامی (روزانه با Cron) ----------
+// برای هر مدرک نزدیک به انقضا رویداد insurance.expiring اجرا می‌شود؛ اجرای هر مدرک
+// در هر روز میلادی فقط یک‌بار (بر اساس workflow_runs) تا اعلان تکراری ساخته نشود.
+export async function runInsuranceReminders(db, settings, { actorId = null, now = new Date() } = {}) {
+  const days = Math.max(0, Math.min(365, Number(settings?.insurance_remind_days) || 30));
+  const today = tehranDateStr(now);
+  const limit = addDays(today, days);
+  const utcDay = now.toISOString().slice(0, 10);
+  const rows = db.prepare(`SELECT i.*, a.name AS animal_name, a.customer_id, u.name AS customer_name
+    FROM insurances i JOIN animals a ON a.id=i.animal_id JOIN users u ON u.id=a.customer_id
+    WHERE i.expires_on IS NOT NULL AND i.expires_on >= ? AND i.expires_on <= ? AND a.deleted_at IS NULL
+    ORDER BY i.expires_on`).all(today, limit);
+  let run = 0, errors = 0, deduped = 0;
+  for (const r of rows) {
+    const seen = db.prepare(`SELECT 1 FROM workflow_runs WHERE trigger_key='insurance.expiring' AND entity_id=?
+      AND substr(created_at,1,10)=? LIMIT 1`).get(r.id, utcDay);
+    if (seen) { deduped++; continue; }
+    try {
+      const res = await trigger(db, { entityType: 'insurance', event: 'expiring', entityId: r.id, actor: actorId ? { id: actorId } : null });
+      if (res.runs.length) run += res.runs.length;
+    } catch (e) { errors++; console.error('insurance reminder failed', e.message); }
+  }
+  return { candidates: rows.length, run, errors, deduped };
+}
+
 // تست خشک برای دکمه «اجرای آزمایشی»
 export async function dryRunWorkflow(db, wf, { entityType, entityId, before = null, actorId = null } = {}) {
   return runWorkflow(db, wf, { entityType, entityId, before, actorId, dryRun: true });
@@ -790,6 +906,45 @@ export const TEMPLATES = [
     actions: [
       { type: 'add_tag', params: { name: 'تازه' } },
       { type: 'log_activity', params: { kind: 'system', body: 'پرونده {{name}} ساخته شد؛ پیام خوش‌آمد ثبت شد.' } },
+    ],
+  },
+  {
+    key: 'appointment_created_admins', name: 'اطلاع‌رسانی نوبت جدید به مدیران', entity: 'appointment', trigger_key: 'appointment.created',
+    description: 'با ثبت هر نوبت: اعلان به مدیران و یادداشت در تایم‌لاین نوبت.',
+    match_mode: 'all', conditions: [],
+    actions: [
+      { type: 'notify', params: { role: 'admin', title: 'نوبت جدید ثبت شد', body: 'نوبت #{{id}} برای حیوان «{{animal_name}}» ثبت شد.' } },
+      { type: 'log_activity', params: { kind: 'system', body: 'نوبت جدید ثبت شد؛ اطلاع‌رسانی به مدیران انجام شد.' } },
+    ],
+  },
+  {
+    key: 'appointment_confirmed_customer', name: 'اطلاع‌رسانی تأیید نوبت به مشتری', entity: 'appointment', trigger_key: 'appointment.confirmed',
+    description: 'وقتی نوبت تأیید می‌شود، به مشتریِ همان نوبت اعلان درون‌سامانه‌ای می‌رود.',
+    match_mode: 'all', conditions: [],
+    actions: [{ type: 'notify_customer', params: { title: 'نوبت شما تأیید شد', body: 'نوبت حیوان «{{animal_name}}» تأیید شد. لطفاً به‌موقع حاضر شوید.' } }],
+  },
+  {
+    key: 'appointment_cancelled_customer', name: 'اطلاع‌رسانی لغو نوبت به مشتری', entity: 'appointment', trigger_key: 'appointment.cancelled',
+    description: 'با لغو نوبت، مشتری اعلان می‌گیرد تا برای رزرو مجدد اقدام کند.',
+    match_mode: 'all', conditions: [],
+    actions: [{ type: 'notify_customer', params: { title: 'نوبت لغو شد', body: 'نوبت حیوان «{{animal_name}}» لغو شد. برای رزرو مجدد با کلینیک تماس بگیرید.' } }],
+  },
+  {
+    key: 'medical_record_notify_customer', name: 'اطلاع‌رسانی ثبت ویزیت به مشتری', entity: 'medical_record', trigger_key: 'medical_record.created',
+    description: 'پس از ثبت پرونده پزشکی، به مشتریِ حیوان اعلان و یادداشت در پرونده ثبت می‌شود.',
+    match_mode: 'all', conditions: [],
+    actions: [
+      { type: 'notify_customer', params: { title: 'ویزیت جدید ثبت شد', body: 'برای حیوان شما ویزیت جدیدی ثبت شد. در صورت بروز مشکل با کلینیک تماس بگیرید.' } },
+      { type: 'log_activity', params: { kind: 'system', body: 'پرونده پزشکی ثبت شد و به مشتری اطلاع داده شد.' } },
+    ],
+  },
+  {
+    key: 'insurance_expiry_alert', name: 'هشدار انقضای بیمه / شناسنامه دامی', entity: 'insurance', trigger_key: 'insurance.expiring',
+    description: 'روزانه با Cron برای مدارک نزدیک انقضا: اعلان به مشتری و به مدیران (هر مدرک روزی یک‌بار).',
+    match_mode: 'all', conditions: [],
+    actions: [
+      { type: 'notify_customer', params: { title: 'نزدیک شدن انقضای مدرک دامی', body: 'مدرک دامی شما به تاریخ {{expires_on}} منقضی می‌شود؛ برای تمدید اقدام کنید.' } },
+      { type: 'notify', params: { role: 'admin', title: 'انقضای مدرک دامی', body: 'مدرک #{{id}} (حیوان {{animal_id}}) در تاریخ {{expires_on}} منقضی می‌شود.' } },
     ],
   },
   {

@@ -351,7 +351,7 @@ CREATE TABLE IF NOT EXISTS workflows (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   description TEXT DEFAULT '',
-  entity TEXT NOT NULL CHECK (entity IN ('contact','lead','deal','task','appointment','animal','customer')),
+  entity TEXT NOT NULL,   -- اعتبارسنجی موجودیت در لایه برنامه (validateWorkflowInput) انجام می‌شود
   trigger_key TEXT NOT NULL,
   conditions_json TEXT NOT NULL DEFAULT '[]',
   match_mode TEXT NOT NULL DEFAULT 'all' CHECK (match_mode IN ('all','any')),
@@ -399,7 +399,51 @@ CREATE TABLE IF NOT EXISTS install_sessions (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT
 );
+
+-- اقدامات و یادداشت‌های CRM روی پرونده مشتری (تماس، پیام، پیگیری، ...) — از main
+CREATE TABLE IF NOT EXISTS customer_activities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  customer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('call','message','note','followup','meeting')),
+  subject TEXT NOT NULL, body TEXT DEFAULT '',
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_activity_customer ON customer_activities(customer_id, id);
 `;
+
+// مهاجرت سبک: اگر جدول workflows با CHECK قدیمی (بدون موجودیت‌های کلینیکی) ساخته شده باشد،
+// بدون از دست دادن داده بازسازی می‌شود. اعتبارسنجی entity در لایه برنامه است.
+function migrateWorkflowsEntityCheck(db) {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='workflows'").get();
+  if (!row || !row.sql || !/CHECK\s*\(\s*entity\s+IN/i.test(row.sql)) return false;
+  db.exec('PRAGMA foreign_keys=OFF');
+  try {
+    db.exec(`CREATE TABLE workflows_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      entity TEXT NOT NULL,
+      trigger_key TEXT NOT NULL,
+      conditions_json TEXT NOT NULL DEFAULT '[]',
+      match_mode TEXT NOT NULL DEFAULT 'all' CHECK (match_mode IN ('all','any')),
+      actions_json TEXT NOT NULL DEFAULT '[]',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      template_key TEXT DEFAULT '',
+      run_count INTEGER NOT NULL DEFAULT 0,
+      last_run_at TEXT,
+      created_by INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT
+    )`);
+    db.exec(`INSERT INTO workflows_new(id,name,description,entity,trigger_key,conditions_json,match_mode,actions_json,is_active,template_key,run_count,last_run_at,created_by,created_at,updated_at)
+      SELECT id,name,description,entity,trigger_key,conditions_json,match_mode,actions_json,is_active,template_key,run_count,last_run_at,created_by,created_at,updated_at FROM workflows`);
+    db.exec('DROP TABLE workflows');
+    db.exec('ALTER TABLE workflows_new RENAME TO workflows');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_workflows_trigger ON workflows(entity, trigger_key, is_active)');
+    return true;
+  } finally {
+    db.exec('PRAGMA foreign_keys=ON');
+  }
+}
 
 export const DEFAULT_SETTINGS = {
   app_name: 'سامانه مدیریت کلینیک دامپزشکی',
@@ -417,15 +461,17 @@ export const DEFAULT_SETTINGS = {
   business_type: 'clinic',
   crm_currency: 'IRT', crm_currency_label: 'تومان',
   crm_default_pipeline: '', crm_workflows_enabled: '1', crm_auto_contact: '1',
-  install_completed_at: '',
+  install_completed_at: '', insurance_remind_days: '30',
   installed: '0',
 };
+
 
 export function openDb(dbPath) {
   if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;');
   db.exec(SCHEMA);
+  try { migrateWorkflowsEntityCheck(db); } catch (e) { console.error('workflow schema migration failed', e.message); }
   db.prepare("INSERT INTO schema_meta(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION));
   const ins = db.prepare('INSERT OR IGNORE INTO settings(key,value,is_secret) VALUES(?,?,?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) ins.run(k, v, k === 'messenger_token_enc' ? 1 : 0);

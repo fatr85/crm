@@ -522,6 +522,7 @@ export function createApp({ db, dbPath }) {
             const wasVisited = a.is_visited;
             db.prepare(`UPDATE animals SET is_visited=1, last_visit_at=?, updated_at=? WHERE id=?`).run(visitAt.toISOString(), nowIso(), a.id);
             audit(db, { actor: user, action: 'medical.create', entityType: 'medical_record', entityId: recId, ip, importance: 'medium', after: { animalId: a.id, title, firstVisit: !wasVisited } });
+            await emitAutomation('medical_record', 'created', recId);
             if (!wasVisited) await emitAutomation('animal', 'visited', a.id);
             notify(db, a.customer_id, 'ویزیت جدید ثبت شد', `برای «${a.name}» ویزیت جدید توسط دکتر ${user.name} ثبت شد${wasVisited ? '' : ' و وضعیت حیوان به ویزیت‌شده تغییر کرد'}.`);
             return redirect(`/doctor/animals/${a.id}?ok=` + encodeURIComponent('ویزیت در پرونده ثبت شد.'));
@@ -618,6 +619,22 @@ export function createApp({ db, dbPath }) {
           await emitAutomation('customer', 'created', cid);
           return redirect(`/admin/customers/${cid}?ok=` + encodeURIComponent(`مشتری ثبت شد. رمز ورود موقت: ${v.generatedPassword || ''}`));
         }
+        const actMatch = pathname.match(/^\/admin\/customers\/(\d+)\/activities$/);
+        if (actMatch && req.method === 'POST') {
+          if (!(isAdmin || user.role === 'receptionist')) return errPage(403, 'دسترسی غیرمجاز', 'ثبت فعالیت مشتری مجاز نیست.');
+          const cidAct = Number(actMatch[1]);
+          const custAct = db.prepare("SELECT id, name FROM users WHERE id=? AND role='customer' AND deleted_at IS NULL").get(cidAct);
+          if (!custAct) return errPage(404, 'مشتری یافت نشد', 'این مشتری وجود ندارد.');
+          const kind = ['call', 'message', 'note', 'followup', 'meeting'].includes(form.kind) ? form.kind : 'note';
+          const subject = String(form.subject || '').trim().slice(0, 150);
+          if (!subject) return redirect(`/admin/customers/${cidAct}?err=` + encodeURIComponent('موضوع فعالیت لازم است.'));
+          const bodyText = String(form.body || '').trim().slice(0, 1000);
+          const info = db.prepare('INSERT INTO customer_activities(customer_id,kind,subject,body,created_by) VALUES(?,?,?,?,?)').run(cidAct, kind, subject, bodyText, user.id);
+          audit(db, { actor: user, action: 'customer.activity', entityType: 'user', entityId: cidAct, ip, importance: 'low', after: { kind, subject } });
+          await emitAutomation('customer_activity', 'created', Number(info.lastInsertRowid));
+          return redirect(`/admin/customers/${cidAct}?ok=` + encodeURIComponent('فعالیت ثبت شد.'));
+        }
+
         const adminCust = pathname.match(/^\/admin\/customers\/(\d+)(?:\/(edit|animals\/new|delete))?$/);
         if (adminCust) {
           const cid = Number(adminCust[1]);
@@ -650,7 +667,10 @@ export function createApp({ db, dbPath }) {
           const animals = animalEnriched('WHERE an.customer_id=? AND an.deleted_at IS NULL ORDER BY an.id DESC', cid);
           const assignedIds = db.prepare('SELECT doctor_id FROM doctor_customers WHERE customer_id=?').all(cid).map(r => r.doctor_id);
           const history = db.prepare(`SELECT h.*, u.name AS doctor_name FROM doctor_customer_history h LEFT JOIN users u ON u.id=h.doctor_id WHERE h.customer_id=? ORDER BY h.id DESC LIMIT 30`).all(cid);
+          const activities = db.prepare(`SELECT ca.*, u.name AS created_by_name FROM customer_activities ca
+            LEFT JOIN users u ON u.id=ca.created_by WHERE ca.customer_id=? ORDER BY ca.id DESC LIMIT 50`).all(cid);
           const body = `${V.customerDetail({ customer: cust, animals, doctors: doctorsList().filter(d => d.is_active), assignedIds, history, csrf, speciesList: speciesList(), breedsList: breedsList(), unvisitedCap: s.unvisited_animals_cap })}
+          ${isAdmin || user.role === 'receptionist' ? V.customerActivitiesCard({ csrf, customerId: cid, activities }) : ''}
           ${isAdmin ? `<div class="card"><form method="post" action="/admin/customers/${cid}/delete" onsubmit="return confirm('این مشتری حذف نرم شود؟ دسترسی ورود او قطع می‌شود.')">${csrfField(csrf)}<button class="btn danger" type="submit">حذف مشتری</button></form></div>` : ''}`;
           return page(200, `مشتری: ${cust.name}`, body, '/admin/customers');
         }
@@ -690,6 +710,7 @@ export function createApp({ db, dbPath }) {
           db.prepare('INSERT INTO doctor_profiles(user_id,specialty,bio,visit_duration_min,break_min) VALUES(?,?,?,?,?)')
             .run(did, v.specialty, v.bio, v.dur, v.brk);
           audit(db, { actor: user, action: 'doctor.create', entityType: 'user', entityId: did, ip, importance: 'medium' });
+          await emitAutomation('doctor', 'created', did);
           return redirect(`/admin/doctors/${did}/edit?ok=` + encodeURIComponent(`پزشک ثبت شد.${v.generatedPassword ? ' رمز موقت: ' + v.generatedPassword : ''}`));
         }
         const adminDoc = pathname.match(/^\/admin\/doctors\/(\d+)(?:\/(edit|schedules\/new|schedules\/(\d+)\/delete))?$/);
@@ -818,6 +839,7 @@ export function createApp({ db, dbPath }) {
             if (form.crm_currency_label !== undefined) setSetting(db, 'crm_currency_label', String(form.crm_currency_label).slice(0, 20), user.id);
             setSetting(db, 'crm_workflows_enabled', form.crm_workflows_enabled ? '1' : '0', user.id);
             setSetting(db, 'crm_auto_contact', form.crm_auto_contact ? '1' : '0', user.id);
+            if (form.insurance_remind_days !== undefined) setSetting(db, 'insurance_remind_days', String(intIn(form.insurance_remind_days, 0, 365, Number(s.insurance_remind_days || 30))), user.id);
             if (form.crm_default_pipeline !== undefined) {
               const dp = String(form.crm_default_pipeline || '');
               const validDp = dp && db.prepare('SELECT id FROM pipelines WHERE id=?').get(Number(dp)) ? dp : '';

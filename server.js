@@ -51,6 +51,9 @@ async function cronTick(db) {
   // اکشن‌های تأخیری صف‌شده ورک‌فلوها
   try { out.automation = await AUTO.runQueue(db); } catch (e) { out.automationError = String(e.message || e); }
 
+  // هشدار انقضای بیمه/شناسنامه دامی (یک‌بار در روز برای هر مدرک)
+  try { out.insurance = await AUTO.runInsuranceReminders(db, s); } catch (e) { out.insuranceError = String(e.message || e); }
+
   // تریگر «وظیفه از موعد گذشته» (یک‌بار برای هر وظیفه)
   const nowIso = new Date().toISOString();
   const overdue = db.prepare(`SELECT * FROM tasks WHERE status='open' AND deleted_at IS NULL AND due_at IS NOT NULL

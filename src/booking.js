@@ -3,6 +3,7 @@ import { tehranParts, tehranDateStr, fromTehranDateTime, weekStartTehran, addDay
 import { jalaliToGregorian, gregorianToJalali } from './jalali.js';
 import { audit, notify } from './audit.js';
 
+
 export class BookingError extends Error {
   constructor(message, code = 422) { super(message); this.code = code; this.statusCode = code; }
 }
@@ -142,7 +143,8 @@ export function createAppointment(db, settings, opts) {
     audit(db, { actor, action: 'appointment.create', entityType: 'appointment', entityId: id, after: { doctorId, customerId, animalId, startsAt: startsAt.toISOString(), seriesId }, importance: 'medium' });
     notify(db, doctorId, 'نوبت جدید', `نوبت جدید برای حیوان «${animal.name}» در انتظار تأیید ثبت شد`);
     if (customerId !== actor.id) notify(db, customerId, 'نوبت شما ثبت شد', 'نوبت شما ثبت و در انتظار تأیید پزشک است');
-    return db.prepare('SELECT * FROM appointments WHERE id=?').get(id);
+    const created = db.prepare('SELECT * FROM appointments WHERE id=?').get(id);
+    return created;
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch {}
     if (e instanceof BookingError) throw e;
@@ -159,7 +161,8 @@ export function transitionAppointment(db, settings, { actor, appointmentId, to, 
     const sets0 = ['status=?', 'cancelled_by=?', 'cancelled_at=?', 'cancel_reason=?'];
     db.prepare(`UPDATE appointments SET ${sets0.join(',')} WHERE id=?`).run(to, actor?.id ?? null, new Date().toISOString(), reason || '', appt.id);
     audit(db, { actor, action: `appointment.${to}`, entityType: 'appointment', entityId: appt.id, before: { status: appt.status }, after: { status: to, reason, internal: true }, ip, importance: 'medium' });
-    return db.prepare('SELECT * FROM appointments WHERE id=?').get(appt.id);
+    const internalRow = db.prepare('SELECT * FROM appointments WHERE id=?').get(appt.id);
+    return internalRow;
   }
 
   // قواعد بازیگر
