@@ -3,7 +3,7 @@ import { esc } from './util.js';
 import { statusBadge, emptyState, field, input, textarea, select, csrfField } from './ui.js';
 import { digits, fmtJalali } from './time.js';
 import { ACTION_EFFECTS, ENTITY_TYPES } from './actions.js';
-import { WORKFLOW_EVENTS, WORKFLOW_STEP_TYPES } from './workflow.js';
+import { WORKFLOW_EVENTS, WORKFLOW_STEP_TYPES, SCHEDULE_KINDS, SCHEDULED_EVENTS, describeSchedule } from './workflow.js';
 import { INSTALL_STEPS } from './install.js';
 
 // ---------- پنل اکشن‌ها ----------
@@ -100,7 +100,7 @@ ${field('شناسهٔ رکوردها', input('target_ids', targets.join(','), 'd
 // ---------- پنل ورک‌فلو ----------
 
 export function workflowsPage({ csrf, workflows = [], runs = [], error = '' }) {
-  const eventOptions = Object.entries(WORKFLOW_EVENTS).map(([k, v]) => ({ value: k, label: v }));
+  const eventOptions = Object.entries(WORKFLOW_EVENTS).map(([k, v]) => ({ value: k, label: v + (SCHEDULED_EVENTS.includes(k) ? ' ⏱' : '') }));
   const stepOptions = Object.entries(WORKFLOW_STEP_TYPES).map(([k, v]) => ({ value: k, label: v }));
   return `${error ? `<div class="alert alert-err" role="alert">${esc(error)}</div>` : ''}
 
@@ -112,6 +112,13 @@ export function workflowsPage({ csrf, workflows = [], runs = [], error = '' }) {
   ${field('رویداد *', select('event', eventOptions, 'appointment.created'))}
   ${field('توضیح', input('description', '', 'maxlength="500"'))}
 </div>
+<div class="card" style="background:#fafafa"><strong>⏱ زمان‌بندی (اختیاری)</strong>
+<p class="hint">برای رویدادهای «زمان‌بندی روزانه» و «زمان‌بندی بازه‌ای» <b>الزامی</b> است. ساعت‌ها بر پایهٔ منطقهٔ زمانی تهران محاسبه می‌شوند و توسط Cron سرور اجرا می‌شوند.</p>
+<div class="formgrid">
+  ${field('نوع زمان‌بندی', select('schedule_kind', [{ value: '', label: 'بدون زمان‌بندی' }, ...Object.entries(SCHEDULE_KINDS).map(([k, v]) => ({ value: k, label: v }))], ''))}
+  ${field('ساعت اجرا (برای روزانه)', input('schedule_time', '', 'placeholder="08:00" dir="ltr" maxlength="5"'))}
+  ${field('فاصلهٔ اجرا به دقیقه (برای بازه‌ای)', input('schedule_interval_minutes', '', 'type="number" min="1" max="43200" dir="ltr"'))}
+</div></div>
 ${field('شرط‌ها (JSON آرایه‌ای)', textarea('conditions_json', '[]', 'rows="3" dir="ltr" maxlength="2000"'),
     'نمونه: <span dir="ltr">[{"field":"status","op":"eq","value":"pending"}]</span> — اگر خالی باشد همهٔ رکوردها منطبق‌اند.')}
 ${field('گام‌ها (JSON آرایه‌ای) *', textarea('steps_json', '[{"type":"transition_status","config":{"to":"confirmed"}}]', 'rows="4" dir="ltr" maxlength="2000"'),
@@ -124,10 +131,11 @@ ${field('گام‌ها (JSON آرایه‌ای) *', textarea('steps_json', '[{"t
 </form></div>
 
 <div class="card"><h2 class="section">📚 ورک‌فلوهای تعریف‌شده</h2>
-${workflows.length ? `<div class="tablewrap"><table><thead><tr><th>نام</th><th>رویداد</th><th>شرط‌ها</th><th>گام‌ها</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>
+${workflows.length ? `<div class="tablewrap"><table><thead><tr><th>نام</th><th>رویداد</th><th>زمان‌بندی</th><th>شرط‌ها</th><th>گام‌ها</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>
 ${workflows.map(w => `<tr>
   <td><strong>${esc(w.name)}</strong>${w.description ? `<div class="hint">${esc(w.description)}</div>` : ''}</td>
   <td>${esc(WORKFLOW_EVENTS[w.event] || w.event)}<div class="hint" dir="ltr" style="text-align:left">${esc(w.event)}</div></td>
+  <td>${w.schedule_kind ? `<span class="badge badge-pending">${esc(describeSchedule({ kind: w.schedule_kind, time: w.schedule_time, minutes: w.schedule_interval_minutes }))}</span>` : '<span class="hint">—</span>'}</td>
   <td dir="ltr" style="text-align:left;font-size:12px">${esc(JSON.stringify(w.conditions))}</td>
   <td dir="ltr" style="text-align:left;font-size:12px">${esc(JSON.stringify(w.steps))}</td>
   <td>${w.is_active ? '<span class="badge badge-confirmed">فعال</span>' : '<span class="badge badge-default">غیرفعال</span>'}</td>
@@ -149,6 +157,42 @@ ${runs.map(r => `<tr><td>${esc(fmtJalali(r.created_at, { withTime: true }))}</td
   <td>${r.status === 'success' ? '<span class="badge badge-confirmed">موفق</span>' : r.status === 'failed' ? '<span class="badge badge-cancelled">ناموفق</span>' : '<span class="badge badge-default">رد شد</span>'}</td>
   <td style="font-size:12px">${esc(r.error || '—')}</td></tr>`).join('')}
 </tbody></table></div>` : emptyState('هنوز اجرایی ثبت نشده است')}
+</div>`;
+}
+
+// ---------- پنل پیام‌رسان ----------
+
+export function messengerPage({ csrf, info, error = '', ok = '' }) {
+  return `${error ? `<div class="alert alert-err" role="alert">${esc(error)}</div>` : ''}
+${ok ? `<div class="alert alert-ok" role="status">${esc(ok)}</div>` : ''}
+<div class="card"><h2 class="section">📨 پیام‌رسان (تلگرام / بله)</h2>
+<p class="hint">این پنل وضعیت اتصال پیام‌رسان را نشان می‌دهد و امکان ارسال پیام آزمایشی را فراهم می‌کند. توکن در تنظیمات رمزنگاری‌شده ذخیره می‌شود و هرگز به‌صورت خام نمایش داده نمی‌شود.</p>
+<div class="grid grid-3">
+  <div class="stat"><div class="num">${esc(info.typeFa)}</div><div class="lbl">پیام‌رسان فعال</div></div>
+  <div class="stat"><div class="num">${info.configured ? 'متصل' : 'تنظیم نشده'}</div><div class="lbl">وضعیت تنظیمات</div></div>
+  <div class="stat"><div class="num" dir="ltr" style="font-size:18px">${esc(info.maskedToken || '—')}</div><div class="lbl">توکن (پوشانده‌شده)</div></div>
+</div>
+${info.configured ? '' : `<div class="alert alert-err" style="margin-top:14px">برای ارسال پیام، توکن و شناسهٔ چت را در <a href="/admin/settings">تنظیمات</a> وارد کنید.</div>`}
+</div>
+
+<div class="card"><h2 class="section">⚙️ نشانی سرویس پیام‌رسان</h2>
+<p class="hint">به‌صورت پیش‌فرض از سرویس عمومی تلگرام/بله استفاده می‌شود. اگر پراکسی یا درگاه داخلی دارید، نشانی پایهٔ API را اینجا وارد کنید (بدون اسلش انتهایی). نمونه: <span dir="ltr">https://proxy.example.com</span></p>
+<form method="post" action="/admin/messenger/api-base">${csrfField(csrf)}
+${field('نشانی پایهٔ API', input('api_base', info.apiBase || '', 'dir="ltr" placeholder="https://api.telegram.org" maxlength="200"'), 'خالی بگذارید تا سرویس پیش‌فرض استفاده شود.')}
+<div style="display:flex;gap:8px"><button class="btn" type="submit">ذخیرهٔ نشانی</button></div>
+</form>
+</div>
+
+<div class="card"><h2 class="section">✉️ ارسال پیام آزمایشی</h2>
+<form method="post" action="/admin/messenger/test">${csrfField(csrf)}
+${field('متن پیام *', textarea('message', '', 'rows="4" maxlength="4000" required placeholder="متن پیام آزمایشی…'))}
+<div style="display:flex;gap:8px"><button class="btn" type="submit">ارسال پیام آزمایشی</button></div>
+</form></div>
+
+<div class="card"><h2 class="section">ℹ️ استفاده در ورک‌فلو</h2>
+<p class="hint">با گام <span dir="ltr">send_messenger</span> می‌توانید در ورک‌فلو پیام بفرستید. نمونه:</p>
+<p dir="ltr" style="font-size:12px;background:#fafafa;padding:10px;border-radius:8px">[{"type":"send_messenger","config":{"text":"سلام \${name}، نوبت شما یادآوری شد."}}]</p>
+<p class="hint">قالب‌های <span dir="ltr">\${name}</span>، <span dir="ltr">\${email}</span>، <span dir="ltr">\${phone}</span> و سایر فیلدهای موجودیت در متن جایگزین می‌شوند.</p>
 </div>`;
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "vet-clinic-crm",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "سامانه یکپارچه مدیریت کلینیک دامپزشکی و پت‌شاپ با سیستم اکشن، ورک‌فلو و ویزارد نصب (Node.js، بدون وابستگی خارجی)",
   "private": true,
   "engines": {

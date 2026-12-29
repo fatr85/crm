@@ -34,6 +34,19 @@ test('بسته شامل ماژول‌های جدید اکشن، ورک‌فلو 
   }
 });
 
+test('بسته شامل ماژول پیام‌رسان، آزمون‌های زمان‌بندی و مستندات فاز ۱۰ است', () => {
+  for (const name of [
+    'src/messenger.js',
+    'test/messenger.test.js',
+    'test/workflow-schedule.test.js',
+    'test/cron.test.js',
+    'docs/phases/phase-10.md',
+    'docs/deployment/cron-setup.md',
+  ]) {
+    assert.ok(entries.has(name), `فایل ${name} باید در بسته باشد`);
+  }
+});
+
 test('بسته شامل مستندات و راهنمای نصب است', () => {
   assert.ok(entries.has('docs/README.md'));
   assert.ok(entries.has('docs/deployment/cpanel-install.md'));

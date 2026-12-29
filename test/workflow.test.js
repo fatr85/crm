@@ -34,7 +34,7 @@ function mkAppointment(status) {
 
 // ---------- تعریف قاعده ----------
 
-test('ایجاد ورک‌فلو با رویداد و گام معتبر', () => {
+test('ایجاد ورک‌فلو با رویداد و گام معتبر', async () => {
   const w = createWorkflow(ctx.db, {
     name: 'تأیید خودکار نوبت قدیمی',
     event: 'appointment.created',
@@ -48,36 +48,36 @@ test('ایجاد ورک‌فلو با رویداد و گام معتبر', () => 
   assert.equal(w.steps.length, 1);
 });
 
-test('ایجاد ورک‌فلو با رویداد ناشناخته رد می‌شود', () => {
+test('ایجاد ورک‌فلو با رویداد ناشناخته رد می‌شود', async () => {
   assert.throws(() => createWorkflow(ctx.db, {
     name: 'بد', event: 'hamster.exploded', steps: [{ type: 'transition_status', config: { to: 'confirmed' } }], createdBy: 1,
   }), /رویداد/);
 });
 
-test('ایجاد ورک‌فلو با گام ناشناخته رد می‌شود', () => {
+test('ایجاد ورک‌فلو با گام ناشناخته رد می‌شود', async () => {
   assert.throws(() => createWorkflow(ctx.db, {
     name: 'بد', event: 'appointment.created', steps: [{ type: 'rm_rf' }], createdBy: 1,
   }), /گام/);
 });
 
-test('ایجاد ورک‌فلو بدون گام رد می‌شود', () => {
+test('ایجاد ورک‌فلو بدون گام رد می‌شود', async () => {
   assert.throws(() => createWorkflow(ctx.db, { name: 'بد', event: 'appointment.created', steps: [], createdBy: 1 }), /گام/);
 });
 
-test('نام ورک‌فلو تکراری رد می‌شود', () => {
+test('نام ورک‌فلو تکراری رد می‌شود', async () => {
   createWorkflow(ctx.db, { name: 'تکراری', event: 'appointment.created', steps: [{ type: 'transition_status', config: { to: 'confirmed' } }], createdBy: 1 });
   assert.throws(() => createWorkflow(ctx.db, { name: 'تکراری', event: 'appointment.created', steps: [{ type: 'transition_status', config: { to: 'confirmed' } }], createdBy: 1 }), /تکرار/);
 });
 
-test('غیرفعال‌سازی ورک‌فلو آن را از اجرای خودکار حذف می‌کند', () => {
+test('غیرفعال‌سازی ورک‌فلو آن را از اجرای خودکار حذف می‌کند', async () => {
   const w = createWorkflow(ctx.db, { name: 'موقت', event: 'appointment.created', steps: [{ type: 'add_note', config: { text: 'x' } }], createdBy: 1 });
   disableWorkflow(ctx.db, w.id);
   assert.equal(getWorkflow(ctx.db, w.id).is_active, 0);
-  const res = runWorkflowsForEvent(ctx.db, 'appointment.created', { entityType: 'appointment', entityId: 1, actor: { id: 1, role: 'admin' }, ip: '' });
+  const res = await runWorkflowsForEvent(ctx.db, 'appointment.created', { entityType: 'appointment', entityId: 1, actor: { id: 1, role: 'admin' }, ip: '' });
   assert.equal(res.filter(r => r.workflow_id === w.id).length, 0);
 });
 
-test('حذف ورک‌فلو نرم است', () => {
+test('حذف ورک‌فلو نرم است', async () => {
   const w = createWorkflow(ctx.db, { name: 'برای حذف', event: 'appointment.created', steps: [{ type: 'add_note', config: { text: 'x' } }], createdBy: 1 });
   deleteWorkflow(ctx.db, w.id);
   assert.equal(getWorkflow(ctx.db, w.id), undefined);
@@ -85,13 +85,13 @@ test('حذف ورک‌فلو نرم است', () => {
 
 // ---------- شرط‌ها ----------
 
-test('matchCondition عملگرهای eq و ne را درست ارزیابی می‌کند', () => {
+test('matchCondition عملگرهای eq و ne را درست ارزیابی می‌کند', async () => {
   assert.equal(matchCondition({ status: 'pending' }, { field: 'status', op: 'eq', value: 'pending' }), true);
   assert.equal(matchCondition({ status: 'pending' }, { field: 'status', op: 'eq', value: 'confirmed' }), false);
   assert.equal(matchCondition({ status: 'pending' }, { field: 'status', op: 'ne', value: 'confirmed' }), true);
 });
 
-test('matchCondition عملگرهای in و contains و gt را درست ارزیابی می‌کند', () => {
+test('matchCondition عملگرهای in و contains و gt را درست ارزیابی می‌کند', async () => {
   assert.equal(matchCondition({ status: 'pending' }, { field: 'status', op: 'in', value: ['pending', 'confirmed'] }), true);
   assert.equal(matchCondition({ status: 'cancelled' }, { field: 'status', op: 'in', value: ['pending'] }), false);
   assert.equal(matchCondition({ reason: 'واکسن هاری' }, { field: 'reason', op: 'contains', value: 'هاری' }), true);
@@ -99,25 +99,25 @@ test('matchCondition عملگرهای in و contains و gt را درست ارز�
   assert.equal(matchCondition({ age: 10 }, { field: 'age', op: 'gt', value: 20 }), false);
 });
 
-test('شرط با فیلد ناموجود false است مگر op=exists', () => {
+test('شرط با فیلد ناموجود false است مگر op=exists', async () => {
   assert.equal(matchCondition({}, { field: 'status', op: 'eq', value: 'pending' }), false);
   assert.equal(matchCondition({}, { field: 'status', op: 'exists' }), false);
   assert.equal(matchCondition({ status: 'x' }, { field: 'status', op: 'exists' }), true);
 });
 
-test('evaluateConditions همه شرط‌ها را با AND ترکیب می‌کند', () => {
+test('evaluateConditions همه شرط‌ها را با AND ترکیب می‌کند', async () => {
   const data = { status: 'pending', kind: 'checkup' };
   assert.equal(evaluateConditions(data, [{ field: 'status', op: 'eq', value: 'pending' }, { field: 'kind', op: 'eq', value: 'checkup' }]), true);
   assert.equal(evaluateConditions(data, [{ field: 'status', op: 'eq', value: 'pending' }, { field: 'kind', op: 'eq', value: 'vaccine' }]), false);
 });
 
-test('evaluateConditions با فهرست خالی true است (بدون شرط یعنی همه رکوردها)', () => {
+test('evaluateConditions با فهرست خالی true است (بدون شرط یعنی همه رکوردها)', async () => {
   assert.equal(evaluateConditions({}, []), true);
 });
 
 // ---------- اجرای خودکار ----------
 
-test('ورک‌فلو با شرط منطبق اجرا می‌شود و گام transition_status را اعمال می‌کند', () => {
+test('ورک‌فلو با شرط منطبق اجرا می‌شود و گام transition_status را اعمال می‌کند', async () => {
   const w = createWorkflow(ctx.db, {
     name: 'تأیید خودکار',
     event: 'appointment.created',
@@ -126,7 +126,7 @@ test('ورک‌فلو با شرط منطبق اجرا می‌شود و گام tr
     createdBy: 1,
   });
   const appt = mkAppointment('pending');
-  const res = runWorkflowsForEvent(ctx.db, 'appointment.created', {
+  const res = await runWorkflowsForEvent(ctx.db, 'appointment.created', {
     entityType: 'appointment', entityId: appt.id, actor: { id: 1, role: 'admin', name: 'مدیر' }, ip: '',
   });
   const run = res.find(r => r.workflow_id === w.id);
@@ -135,14 +135,14 @@ test('ورک‌فلو با شرط منطبق اجرا می‌شود و گام tr
   assert.equal(ctx.db.prepare('SELECT status FROM appointments WHERE id=?').get(appt.id).status, 'confirmed');
 });
 
-test('ورک‌فلو با شرط نامنطبق اجرا نمی‌شود', () => {
+test('ورک‌فلو با شرط نامنطبق اجرا نمی‌شود', async () => {
   const w = createWorkflow(ctx.db, {
     name: 'مخصوص منجر', event: 'appointment.created',
     conditions: [{ field: 'status', op: 'eq', value: 'cancelled' }],
     steps: [{ type: 'add_note', config: { text: 'x' } }], createdBy: 1,
   });
   const appt = mkAppointment('pending');
-  const res = runWorkflowsForEvent(ctx.db, 'appointment.created', {
+  const res = await runWorkflowsForEvent(ctx.db, 'appointment.created', {
     entityType: 'appointment', entityId: appt.id, actor: { id: 1, role: 'admin' }, ip: '',
   });
   const run = res.find(r => r.workflow_id === w.id);
@@ -150,13 +150,13 @@ test('ورک‌فلو با شرط نامنطبق اجرا نمی‌شود', () =
   assert.equal(run.status, 'skipped', 'قاعدهٔ نامنطبق باید skipped ثبت شود و گام اجرا نشود');
 });
 
-test('گام ناموفق وضعیت run را failed می‌کند و علت را ثبت می‌کند', () => {
+test('گام ناموفق وضعیت run را failed می‌کند و علت را ثبت می‌کند', async () => {
   const w = createWorkflow(ctx.db, {
     name: 'گذار نامعتبر', event: 'appointment.cancelled',
     steps: [{ type: 'transition_status', config: { to: 'done' } }], createdBy: 1,
   });
   const done = mkAppointment('done');
-  const res = runWorkflowsForEvent(ctx.db, 'appointment.cancelled', {
+  const res = await runWorkflowsForEvent(ctx.db, 'appointment.cancelled', {
     entityType: 'appointment', entityId: done.id, actor: { id: 1, role: 'admin' }, ip: '',
   });
   const run = res.find(r => r.workflow_id === w.id);
@@ -165,13 +165,13 @@ test('گام ناموفق وضعیت run را failed می‌کند و علت ر�
   assert.ok(String(run.error).length > 0);
 });
 
-test('گام add_note در ورک‌فلو یادداشت مشتری را ثبت می‌کند', () => {
+test('گام add_note در ورک‌فلو یادداشت مشتری را ثبت می‌کند', async () => {
   const cust = ctx.db.prepare("SELECT id FROM users WHERE role='customer' LIMIT 1").get();
   const w = createWorkflow(ctx.db, {
     name: 'یادداشت خودکار', event: 'customer.updated',
     steps: [{ type: 'add_note', config: { text: 'پرونده بررسی شد' } }], createdBy: 1,
   });
-  const res = runWorkflowsForEvent(ctx.db, 'customer.updated', {
+  const res = await runWorkflowsForEvent(ctx.db, 'customer.updated', {
     entityType: 'customer', entityId: cust.id, actor: { id: 1, role: 'admin' }, ip: '',
   });
   const run = res.find(r => r.workflow_id === w.id);
@@ -180,19 +180,19 @@ test('گام add_note در ورک‌فلو یادداشت مشتری را ثبت
   assert.ok(String(prof.notes).includes('پرونده بررسی شد'));
 });
 
-test('گام notify اعلان می‌فرستد', () => {
+test('گام notify اعلان می‌فرستد', async () => {
   const cust = ctx.db.prepare("SELECT id FROM users WHERE role='customer' LIMIT 1").get();
   createWorkflow(ctx.db, {
     name: 'اعلان خودکار', event: 'customer.updated',
     steps: [{ type: 'notify', config: { title: 'بررسی شد', body: 'پرونده شما بررسی شد' } }], createdBy: 1,
   });
   const before = ctx.db.prepare('SELECT COUNT(*) c FROM notifications WHERE user_id=?').get(cust.id).c;
-  runWorkflowsForEvent(ctx.db, 'customer.updated', { entityType: 'customer', entityId: cust.id, actor: { id: 1, role: 'admin' }, ip: '' });
+  await runWorkflowsForEvent(ctx.db, 'customer.updated', { entityType: 'customer', entityId: cust.id, actor: { id: 1, role: 'admin' }, ip: '' });
   const after = ctx.db.prepare('SELECT COUNT(*) c FROM notifications WHERE user_id=?').get(cust.id).c;
   assert.ok(after > before);
 });
 
-test('گام run_action اکشن تعریف‌شده را روی همان رکورد اجرا می‌کند', () => {
+test('گام run_action اکشن تعریف‌شده را روی همان رکورد اجرا می‌کند', async () => {
   const cust = ctx.db.prepare("SELECT id FROM users WHERE role='customer' LIMIT 1").get();
   const actionId = ctx.db.prepare("INSERT INTO actions(name,entity_type,effect,config_json,created_by) VALUES(?,?,?,?,?)")
     .run('اکشن تست', 'customer', 'add_note', JSON.stringify({ text: 'از ورک‌فلو' }), 1).lastInsertRowid;
@@ -200,39 +200,39 @@ test('گام run_action اکشن تعریف‌شده را روی همان رکو
     name: 'اجرای اکشن', event: 'customer.updated',
     steps: [{ type: 'run_action', config: { actionId: Number(actionId) } }], createdBy: 1,
   });
-  const res = runWorkflowsForEvent(ctx.db, 'customer.updated', { entityType: 'customer', entityId: cust.id, actor: { id: 1, role: 'admin' }, ip: '' });
+  const res = await runWorkflowsForEvent(ctx.db, 'customer.updated', { entityType: 'customer', entityId: cust.id, actor: { id: 1, role: 'admin' }, ip: '' });
   const run = res.find(r => r.workflow_name === 'اجرای اکشن');
   assert.equal(run.status, 'success');
   const prof = ctx.db.prepare('SELECT notes FROM customer_profiles WHERE user_id=?').get(cust.id);
   assert.ok(String(prof.notes).includes('از ورک‌فلو'));
 });
 
-test('خواندن داده موجودیت در ورک‌فلو کار می‌کند (context)', () => {
+test('خواندن داده موجودیت در ورک‌فلو کار می‌کند (context)', async () => {
   const cust = ctx.db.prepare("SELECT id,name FROM users WHERE role='customer' LIMIT 1").get();
   createWorkflow(ctx.db, {
     name: 'شرط نام', event: 'customer.updated',
     conditions: [{ field: 'name', op: 'contains', value: cust.name.slice(0, 4) }],
     steps: [{ type: 'add_note', config: { text: 'نام مطابقت داشت' } }], createdBy: 1,
   });
-  const res = runWorkflowsForEvent(ctx.db, 'customer.updated', { entityType: 'customer', entityId: cust.id, actor: { id: 1, role: 'admin' }, ip: '' });
+  const res = await runWorkflowsForEvent(ctx.db, 'customer.updated', { entityType: 'customer', entityId: cust.id, actor: { id: 1, role: 'admin' }, ip: '' });
   assert.equal(res.filter(r => r.workflow_name === 'شرط نام').length, 1);
 });
 
-test('تاریخچه اجرای ورک‌فلو ثبت می‌شود', () => {
+test('تاریخچه اجرای ورک‌فلو ثبت می‌شود', async () => {
   const cust = ctx.db.prepare("SELECT id FROM users WHERE role='customer' LIMIT 1").get();
   createWorkflow(ctx.db, { name: 'ثبت تاریخچه', event: 'customer.updated', steps: [{ type: 'add_note', config: { text: 'z' } }], createdBy: 1 });
-  runWorkflowsForEvent(ctx.db, 'customer.updated', { entityType: 'customer', entityId: cust.id, actor: { id: 1, role: 'admin' }, ip: '' });
+  await runWorkflowsForEvent(ctx.db, 'customer.updated', { entityType: 'customer', entityId: cust.id, actor: { id: 1, role: 'admin' }, ip: '' });
   const runs = workflowRunsFor(ctx.db, { entityType: 'customer', entityId: cust.id });
   assert.ok(runs.length >= 1);
   assert.ok(runs[0].created_at);
 });
 
-test('رویداد ناشناخته در اجرا، خطایی برنمی‌گرداند و چیزی اجرا نمی‌کند', () => {
-  const res = runWorkflowsForEvent(ctx.db, 'unknown.event', { entityType: 'customer', entityId: 1, actor: { id: 1, role: 'admin' }, ip: '' });
+test('رویداد ناشناخته در اجرا، خطایی برنمی‌گرداند و چیزی اجرا نمی‌کند', async () => {
+  const res = await runWorkflowsForEvent(ctx.db, 'unknown.event', { entityType: 'customer', entityId: 1, actor: { id: 1, role: 'admin' }, ip: '' });
   assert.equal(res.length, 0);
 });
 
-test('کاتالوگ رویدادها و گام‌ها شامل رویدادهای اصلی CRM است', () => {
+test('کاتالوگ رویدادها و گام‌ها شامل رویدادهای اصلی CRM است', async () => {
   assert.ok(WORKFLOW_EVENTS['appointment.created']);
   assert.ok(WORKFLOW_EVENTS['appointment.status_changed']);
   assert.ok(WORKFLOW_EVENTS['customer.created']);

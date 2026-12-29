@@ -5,7 +5,7 @@ import path from 'node:path';
 import { boot, Client, userByEmail } from './helpers.js';
 import * as BK from '../src/backup.js';
 import * as B from '../src/booking.js';
-import { zipStore, unzipStore, encryptBuffer, decryptBuffer } from '../src/util.js';
+import { zipStore, unzipStore, encryptBuffer, decryptBuffer, encryptText } from '../src/util.js';
 import { getSettings } from '../src/db.js';
 import { fromTehranDateTime, addDays, tehranDateStr } from '../src/time.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -51,6 +51,18 @@ test('بکاپ: ZIP ساخته می‌شود و داخل آن دیتابیس ق�
   restored.close();
   const log = db.prepare('SELECT * FROM backup_logs ORDER BY id DESC LIMIT 1').get();
   assert.equal(log.status, 'success');
+});
+
+test('پاک‌سازی توکن در پیام خطای بکاپ متن را خراب نمی‌کند', () => {
+  // بدون توکن، متن پیام باید دست‌نخورده بماند (جای‌گذاری با رشتهٔ خالی، متن را می‌ترکاند)
+  const plain = 'ارسال ناموفق بود: شبکه در دسترس نیست';
+  assert.equal(BK.sanitizeToken(plain, {}), plain);
+  assert.equal(BK.sanitizeToken(plain, { messenger_token_enc: '' }), plain);
+  // با توکن، توکن باید از متن حذف شود
+  const enc = encryptText('123:ABC');
+  const out = BK.sanitizeToken('failed with token 123:ABC here', { messenger_token_enc: enc });
+  assert.ok(!out.includes('123:ABC'), out);
+  assert.ok(out.includes('***'), out);
 });
 
 test('بکاپ رمزنگاری‌شده رفت‌وبرگشت دارد و نگهداری (retention) اضافه‌ها را حذف می‌کند', () => {

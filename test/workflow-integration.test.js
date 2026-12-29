@@ -76,7 +76,7 @@ test('ورک‌فلوی «ایجاد نوبت» در مسیر واقعی رزر�
       starts.toISOString(), new Date(starts.getTime() + 30 * 60000).toISOString(), 1);
     appt = ctx.db.prepare('SELECT * FROM appointments WHERE id=?').get(Number(info.lastInsertRowid));
     const { runWorkflowsForEvent } = await import('../src/workflow.js');
-    runWorkflowsForEvent(ctx.db, 'appointment.created', { entityType: 'appointment', entityId: appt.id, actor: doctor, ip: '' });
+    await runWorkflowsForEvent(ctx.db, 'appointment.created', { entityType: 'appointment', entityId: appt.id, actor: doctor, ip: '' });
   }
   const after = ctx.db.prepare('SELECT status FROM appointments WHERE id=?').get(appt.id);
   assert.equal(after.status, 'confirmed', 'ورک‌فلو باید وضعیت نوبت را تأیید کند');

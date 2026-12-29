@@ -7,6 +7,7 @@ import { openDb, getSettings, setDbPathForLock } from './src/db.js';
 import { createApp } from './src/app.js';
 import { seedDemo } from './src/seed.js';
 import * as BK from './src/backup.js';
+import * as W from './src/workflow.js';
 import { notify } from './src/audit.js';
 import { tehranParts, tehranDateStr, fmtJalali, addDays } from './src/time.js';
 
@@ -14,7 +15,38 @@ const DB_PATH = process.env.DB_PATH || new URL('./data/clinic.db', import.meta.u
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 
-function cronTick(db) {
+// اجرای قواعد ورک‌فلوی زمان‌بندی‌شده که سررسید شده‌اند.
+// موجودیت هدف هر قاعده، مشتری است تا شرط‌ها و گام‌ها (مثل یادداشت یا اعلان) روی آن اجرا شوند.
+async function runScheduledWorkflows(db, now = new Date()) {
+  const due = W.dueWorkflows(db, { now });
+  const summary = [];
+  if (!due.length) return summary;
+  const customers = db.prepare("SELECT id FROM users WHERE role='customer' AND deleted_at IS NULL AND is_active=1").all();
+  for (const rule of due) {
+    let ok = 0, failed = 0, skipped = 0;
+    for (const c of customers) {
+      try {
+        const runs = await W.runWorkflowsForEvent(db, rule.event, {
+          entityType: 'customer', entityId: c.id, actor: null, ip: '', settings: getSettings(db),
+        });
+        for (const r of runs) {
+          if (r.workflow_id !== rule.id) continue;
+          if (r.status === 'success') ok++;
+          else if (r.status === 'failed') failed++;
+          else skipped++;
+        }
+      } catch (e) {
+        failed++;
+        console.error('scheduled workflow error', rule.id, e.message);
+      }
+    }
+    W.markWorkflowRun(db, rule.id, { now });
+    summary.push({ id: rule.id, name: rule.name, event: rule.event, ok, failed, skipped });
+  }
+  return summary;
+}
+
+async function cronTick(db) {
   const s = getSettings(db);
   const nowTehran = tehranParts(new Date());
   const hhmm = `${String(nowTehran.hour).padStart(2, '0')}:${String(nowTehran.minute).padStart(2, '0')}`;
@@ -24,8 +56,8 @@ function cronTick(db) {
   if (s.backup_enabled === '1' && (s.backup_time || '02:00') <= hhmm) {
     const doneToday = db.prepare(`SELECT COUNT(*) c FROM backup_logs WHERE status='success' AND substr(datetime(started_at,'+210 minutes'),1,10)=?`).get(today).c;
     if (!doneToday) {
-      return BK.runScheduledBackup(db, DB_PATH, { actor: null })
-        .then(r => ({ backup: { fileName: r.fileName, error: r.error || null } }))
+      backupResult = await BK.runScheduledBackup(db, DB_PATH, { actor: null })
+        .then(r => ({ fileName: r.fileName, error: r.error || null }))
         .catch(e => ({ backupError: String(e.message || e) }));
     }
   }
@@ -44,7 +76,11 @@ function cronTick(db) {
       reminders++;
     }
   }
-  return Promise.resolve({ reminders, checkedAtTehran: hhmm });
+  // قواعد ورک‌فلوی زمان‌بندی‌شده
+  let workflows = [];
+  try { workflows = await runScheduledWorkflows(db); }
+  catch (e) { console.error('scheduled workflows error', e.message); }
+  return { ...(backupResult ? { backup: backupResult } : {}), reminders, workflows, checkedAtTehran: hhmm };
 }
 
 async function main() {

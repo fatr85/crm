@@ -5,9 +5,26 @@ import { DatabaseSync } from 'node:sqlite';
 import { zipStore, encryptText, decryptText, encryptBuffer } from './util.js';
 import { getSettings } from './db.js';
 import { audit } from './audit.js';
+import { messengerApiBase } from './messenger.js';
 
 export const TELEGRAM_MAX_BYTES = 50 * 1024 * 1024;
 export const SAFE_CHUNK_BYTES = 45 * 1024 * 1024; // حاشیه امن زیر سقف تلگرام
+export const BACKUP_SEND_TIMEOUT_MS = 30000; // سقف زمان ارسال فایل بکاپ
+
+// fetchWithTimeout: درخواست شبکه با سقف زمانی؛ بدون آن، یک شبکهٔ مسدود
+// می‌تواند اجرای cron را برای همیشه نگه دارد.
+async function fetchWithTimeout(url, opts = {}, timeoutMs = BACKUP_SEND_TIMEOUT_MS) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...opts, signal: ctrl.signal });
+  } catch (e) {
+    if (e?.name === 'AbortError') throw new Error('ارسال بکاپ به پیام‌رسان به‌دلیل پایان زمان مجاز انجام نشد.');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function backupDir(dbPath) {
   const dir = path.join(path.dirname(path.resolve(dbPath)), 'backups');
@@ -67,23 +84,23 @@ export function pruneBackups(db, dbPath, retention) {
   return removed;
 }
 
-async function sendTelegram(token, chatId, buffer, filename) {
+async function sendTelegram(token, chatId, buffer, filename, base) {
   const form = new FormData();
   form.append('chat_id', String(chatId));
   form.append('document', new Blob([buffer], { type: 'application/zip' }), filename);
   form.append('caption', filename);
-  const res = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, { method: 'POST', body: form });
+  const res = await fetchWithTimeout(`${base}/bot${token}/sendDocument`, { method: 'POST', body: form });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.ok === false) throw new Error(`Telegram sendDocument failed: ${body.description || res.status}`);
   return body;
 }
-async function sendBale(token, chatId, buffer, filename) {
+async function sendBale(token, chatId, buffer, filename, base) {
   // API بله بر پایه Bot API تلگرام است (api.telegram.org سازگار / bottale).
   const form = new FormData();
   form.append('chat_id', String(chatId));
   form.append('document', new Blob([buffer], { type: 'application/zip' }), filename);
   form.append('caption', filename);
-  const res = await fetch(`https://tapi.bale.ai/bot${token}/sendDocument`, { method: 'POST', body: form });
+  const res = await fetchWithTimeout(`${base}/bot${token}/sendDocument`, { method: 'POST', body: form });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.ok === false) throw new Error(`Bale sendDocument failed: ${body.description || res.status}`);
   return body;
@@ -96,7 +113,9 @@ export async function sendBackupToMessenger(db, filePath, fileName) {
   if (!tokenEnc || !chatId) throw new Error('توکن یا شناسه مقصد پیام‌رسان تنظیم نشده است');
   const token = decryptText(tokenEnc); // توکن هرگز لاگ نمی‌شود
   const data = fs.readFileSync(filePath);
-  const sender = s.messenger_type === 'bale' ? sendBale : sendTelegram;
+  const type = s.messenger_type === 'bale' ? 'bale' : 'telegram';
+  const base = messengerApiBase(db, type);
+  const sender = type === 'bale' ? sendBale : sendTelegram;
   const parts = [];
   if (data.length <= SAFE_CHUNK_BYTES) parts.push({ buf: data, name: fileName });
   else {
@@ -105,8 +124,8 @@ export async function sendBackupToMessenger(db, filePath, fileName) {
       parts.push({ buf: data.subarray(i * SAFE_CHUNK_BYTES, (i + 1) * SAFE_CHUNK_BYTES), name: `${fileName}.part${i + 1}of${total}` });
     }
   }
-  for (const p of parts) await sender(token, chatId, p.buf, p.name);
-  return { parts: parts.length, messenger: s.messenger_type || 'telegram' };
+  for (const p of parts) await sender(token, chatId, p.buf, p.name, base);
+  return { parts: parts.length, messenger: type };
 }
 
 export async function runScheduledBackup(db, dbPath, { actor = null } = {}) {
@@ -114,7 +133,7 @@ export async function runScheduledBackup(db, dbPath, { actor = null } = {}) {
   const res = createBackup(db, dbPath, { actor, encrypt: s.backup_encrypt === '1' });
   let sent = null, error = null;
   try { sent = await sendBackupToMessenger(db, res.path, res.fileName); }
-  catch (e) { error = String(e.message || e); }
+  catch (e) { error = sanitizeToken(String(e.message || e), s); }
   pruneBackups(db, dbPath, Number(s.backup_retention || 14));
   db.prepare('UPDATE backup_logs SET sent_to=?, message=? WHERE id=?')
     .run(sent ? `${sent.messenger} (${sent.parts} part)` : '', error ? `ارسال پیام‌رسان ناموفق: ${error}`.slice(0, 500) : 'ارسال شد', res.id);
@@ -124,5 +143,19 @@ export async function runScheduledBackup(db, dbPath, { actor = null } = {}) {
 export function maskToken(enc) {
   if (!enc) return '';
   try { const t = decryptText(enc); return t.slice(0, 4) + '•••' + t.slice(-2); } catch { return '•••'; }
+}
+
+// sanitizeToken: توکن (خام یا رمزنگاری‌شده) را از پیام خطا حذف می‌کند.
+// اگر توکنی وجود ندارد، متن پیام **بدون تغییر** می‌ماند (جای‌گذاری خالی باعث خرابی متن می‌شد).
+export function sanitizeToken(message, settings) {
+  let out = String(message ?? '');
+  const candidates = [String(settings?.messenger_token_enc || '')];
+  try { if (settings?.messenger_token_enc) candidates.push(decryptText(settings.messenger_token_enc)); }
+  catch { /* توکن قابل رمزگشایی نیست */ }
+  for (const c of candidates) {
+    if (!c) continue;               // رشتهٔ خالی هرگز جای‌گذاری نشود
+    out = out.split(c).join('***');
+  }
+  return out;
 }
 export { encryptText };

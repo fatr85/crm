@@ -11,6 +11,7 @@
 - رزرو: `appointments`, `appointment_series`, `vaccine_types`, `booking_limits`, `holidays`, `closures`
 - عملیات: `audit_logs`, `backup_logs`
 - اتوماسیون (فاز ۰۹): `actions`, `workflows`, `workflow_runs`
+- زمان‌بندی اتوماسیون (فاز ۱۰): `workflow_schedules`
 
 ## روابط و قیود مهم
 مشتری یک‌به‌چند حیوان دارد؛ حیوان یک‌به‌چند پرونده و تصویر/بیمه؛ پزشک و مشتری رابطه چندبه‌چند دارند؛ نوبت به پزشک، مشتری و حیوان وابسته است. ایندکس ترکیبی روی `(doctor_id, starts_at)` و ایندکس‌های جستجوی متداول لازم است. جلوگیری از هم‌پوشانی در سرویس رزرو با تراکنش و قفل ردیف پزشک و بررسی زمان پایان شامل فاصله انجام شود؛ پایگاه داده نیز قیود FK و ایندکس‌های پشتیبان را اعمال کند.
@@ -45,6 +46,7 @@ erDiagram
     users ||--o{ actions : "تعریف‌کنندهٔ اکشن"
     users ||--o{ workflows : "تعریف‌کنندهٔ ورک‌فلو"
     workflows ||--o{ workflow_runs : "اجراهای ورک‌فلو"
+    workflows ||--o| workflow_schedules : "آخرین اجرای زمان‌بندی‌شده"
 ```
 
 ## جداول اتوماسیون (فاز ۰۹)
@@ -72,10 +74,24 @@ erDiagram
 | `event` | TEXT NOT NULL | رویداد محرک (مثلاً `appointment.created`) |
 | `conditions_json` | TEXT | آرایهٔ شرط‌ها (JSON) — با AND ترکیب می‌شوند |
 | `steps_json` | TEXT | آرایهٔ گام‌ها (JSON) — به‌ترتیب اجرا می‌شوند |
+| `schedule_kind` | TEXT | نوع زمان‌بندی: `daily` / `interval` / NULL |
+| `schedule_time` | TEXT | ساعت اجرا به وقت تهران (`HH:MM`) — فقط برای `daily` |
+| `schedule_interval_minutes` | INTEGER | فاصلهٔ اجرا به دقیقه — فقط برای `interval` (۱ تا ۴۳۲۰۰) |
 | `is_active` | INTEGER | فعال/غیرفعال |
 | `created_by`, `deleted_at`, `created_at`, `updated_at` | — | ردگیری و حذف نرم |
 
 ایندکس: `idx_workflows_event(event, is_active, deleted_at)`.
+
+قاعدهٔ سازگاری: رویداد `scheduled.daily`/`scheduled.interval` **بدون** `schedule_kind` معتبر پذیرفته نمی‌شود و برعکس، قاعدهٔ رویدادمحور **نباید** زمان‌بندی داشته باشد (خطای فارسی).
+
+### `workflow_schedules` — آخرین اجرای قواعد زمان‌بندی‌شده
+| ستون | نوع | توضیح |
+|---|---|---|
+| `workflow_id` | INTEGER PK | قاعده (ارجاع به `workflows` با حذف آبشاری) |
+| `last_run_at` | TEXT | زمان UTC آخرین اجرای موفق/ناموفق |
+| `last_run_date` | TEXT | تاریخ تهران آخرین اجرا (`YYYY-MM-DD`) — مبنای «حداکثر یک‌بار در روز» |
+
+قاعدهٔ «بازه‌ای» فاصله را از `last_run_at` می‌سنجد؛ نبودِ این سطر یعنی هنوز اجرایی نبوده و قاعده در نخستین چرخه سررسید است.
 
 ### `workflow_runs` — تاریخچهٔ اجرای ورک‌فلو
 | ستون | نوع | توضیح |

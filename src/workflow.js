@@ -3,6 +3,8 @@
 import { audit, notify } from './audit.js';
 import { buildActionContext, getAction, runAction } from './actions.js';
 import { transitionAppointment } from './hooks.js';
+import { sendTextMessage } from './messenger.js';
+import { tehranParts, tehranDateStr } from './time.js';
 
 export const WORKFLOW_EVENTS = {
   'appointment.created': 'ایجاد نوبت',
@@ -12,6 +14,8 @@ export const WORKFLOW_EVENTS = {
   'customer.updated': 'ویرایش مشتری',
   'animal.created': 'ایجاد حیوان',
   'medical_record.created': 'ثبت پرونده پزشکی',
+  'scheduled.daily': 'زمان‌بندی روزانه',
+  'scheduled.interval': 'زمان‌بندی بازه‌ای',
 };
 
 export const WORKFLOW_STEP_TYPES = {
@@ -19,6 +23,16 @@ export const WORKFLOW_STEP_TYPES = {
   add_note: 'افزودن یادداشت',
   notify: 'ارسال اعلان',
   run_action: 'اجرای اکشن',
+  send_messenger: 'ارسال پیام (تلگرام/بله)',
+};
+
+// انواع رویدادهایی که فقط با زمان‌بندی اجرا می‌شوند
+export const SCHEDULED_EVENTS = ['scheduled.daily', 'scheduled.interval'];
+
+// انواع زمان‌بندی پشتیبانی‌شده
+export const SCHEDULE_KINDS = {
+  daily: 'روزانه (ساعت مشخص)',
+  interval: 'بازه‌ای (هر N دقیقه)',
 };
 
 export class WorkflowError extends Error {
@@ -31,9 +45,58 @@ function parseJson(value, fallback) {
   try { const v = JSON.parse(String(value)); return v ?? fallback; } catch { return fallback; }
 }
 
+// ---------- زمان‌بندی ----------
+
+const TIME_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+
+// parseSchedule: ساختار زمان‌بندی را به شکل نرمال‌شده درمی‌آورد یا null برمی‌گرداند.
+export function parseSchedule(schedule) {
+  if (!schedule || typeof schedule !== 'object') return null;
+  const kind = String(schedule.kind || '');
+  if (kind === 'daily') {
+    const m = TIME_RE.exec(String(schedule.time || '').trim());
+    if (!m) return null;
+    return { kind: 'daily', hour: Number(m[1]), minute: Number(m[2]), time: `${String(m[1]).padStart(2, '0')}:${m[2]}` };
+  }
+  if (kind === 'interval') {
+    const minutes = Number(schedule.minutes);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60 * 24 * 30) return null;
+    return { kind: 'interval', minutes };
+  }
+  return null;
+}
+
+// describeSchedule: توضیح فارسی زمان‌بندی برای نمایش در پنل
+export function describeSchedule(schedule) {
+  const s = parseSchedule(schedule);
+  if (!s) return 'بدون زمان‌بندی';
+  if (s.kind === 'daily') return `هر روز ساعت ${s.time}`;
+  const h = Math.floor(s.minutes / 60), m = s.minutes % 60;
+  const parts = [];
+  if (h) parts.push(`${h} ساعت`);
+  if (m) parts.push(`${m} دقیقه`);
+  return `هر ${parts.join(' و ') || '۱ دقیقه'}`;
+}
+
+// validateSchedule: اعتبارسنجی زمان‌بندی با پیام فارسی
+export function validateSchedule(schedule) {
+  if (!schedule || typeof schedule !== 'object') throw new WorkflowError('زمان‌بندی نامعتبر است.');
+  const kind = String(schedule.kind || '');
+  if (!SCHEDULE_KINDS[kind]) throw new WorkflowError('نوع زمان‌بندی معتبر نیست.');
+  if (kind === 'daily') {
+    const time = String(schedule.time || '').trim();
+    if (!TIME_RE.test(time)) throw new WorkflowError('ساعت زمان‌بندی نامعتبر است (قالب درست: HH:MM).');
+    return { kind: 'daily', time };
+  }
+  const minutes = Number(schedule.minutes);
+  if (!Number.isInteger(minutes) || minutes < 1) throw new WorkflowError('فاصلهٔ زمانی باید حداقل ۱ دقیقه باشد.');
+  if (minutes > 60 * 24 * 30) throw new WorkflowError('فاصلهٔ زمانی حداکثر ۳۰ روز است.');
+  return { kind: 'interval', minutes };
+}
+
 // ---------- CRUD قاعده ----------
 
-export function createWorkflow(db, { name, event, conditions = [], steps = [], description = '', createdBy = null }) {
+export function createWorkflow(db, { name, event, conditions = [], steps = [], description = '', schedule = null, createdBy = null }) {
   const nm = String(name || '').trim();
   if (nm.length < 2) throw new WorkflowError('نام ورک‌فلو باید حداقل ۲ حرف باشد.');
   if (nm.length > 120) throw new WorkflowError('نام ورک‌فلو حداکثر ۱۲۰ حرف است.');
@@ -43,12 +106,26 @@ export function createWorkflow(db, { name, event, conditions = [], steps = [], d
   for (const s of st) {
     if (!s || !WORKFLOW_STEP_TYPES[s.type]) throw new WorkflowError('نوع گام ورک‌فلو معتبر نیست.');
   }
+  // زمان‌بندی: برای رویدادهای scheduled.* الزامی، برای بقیه اختیاری (و در آن صورت نادیده گرفته می‌شود)
+  const isScheduledEvent = SCHEDULED_EVENTS.includes(event);
+  let sched = null;
+  if (isScheduledEvent) {
+    if (!schedule) throw new WorkflowError('برای این رویداد، زمان‌بندی الزامی است.');
+    sched = validateSchedule(schedule);
+  } else if (schedule) {
+    // زمان‌بندی با رویداد غیرزمان‌بندی ناسازگار است
+    const parsed = parseSchedule(schedule);
+    if (!parsed) throw new WorkflowError('زمان‌بندی نامعتبر است.');
+    throw new WorkflowError('این رویداد زمان‌بندی‌شده نیست؛ زمان‌بندی فقط با رویدادهای scheduled.* مجاز است.');
+  }
   const dup = db.prepare('SELECT id FROM workflows WHERE name=? AND deleted_at IS NULL').get(nm);
   if (dup) throw new WorkflowError('ورک‌فلویی با این نام قبلاً ثبت شده است (نام تکراری مجاز نیست).');
-  const info = db.prepare(`INSERT INTO workflows(name,description,event,conditions_json,steps_json,created_by)
-    VALUES(?,?,?,?,?,?)`).run(nm, String(description || '').slice(0, 500), event, JSON.stringify(conditions || []), JSON.stringify(st), createdBy);
+  const info = db.prepare(`INSERT INTO workflows(name,description,event,conditions_json,steps_json,schedule_kind,schedule_time,schedule_interval_minutes,created_by)
+    VALUES(?,?,?,?,?,?,?,?,?)`).run(
+    nm, String(description || '').slice(0, 500), event, JSON.stringify(conditions || []), JSON.stringify(st),
+    sched?.kind || null, sched?.kind === 'daily' ? sched.time : null, sched?.kind === 'interval' ? sched.minutes : null, createdBy);
   const id = Number(info.lastInsertRowid);
-  audit(db, { actor: createdBy ? { id: createdBy, role: 'admin', name: '' } : null, action: 'workflow.create', entityType: 'workflow', entityId: id, after: { name: nm, event } });
+  audit(db, { actor: createdBy ? { id: createdBy, role: 'admin', name: '' } : null, action: 'workflow.create', entityType: 'workflow', entityId: id, after: { name: nm, event, schedule: sched } });
   return getWorkflow(db, id);
 }
 
@@ -134,7 +211,8 @@ export function evaluateConditions(data, conditions) {
 // ---------- اجرا ----------
 
 // runWorkflowsForEvent: همهٔ قاعده‌های فعال این رویداد را بررسی و در صورت انطباق اجرا می‌کند.
-export function runWorkflowsForEvent(db, event, { entityType, entityId, actor = null, ip = '', settings = {} } = {}) {
+// async است چون گام «ارسال پیام» به شبکه نیاز دارد.
+export async function runWorkflowsForEvent(db, event, { entityType, entityId, actor = null, ip = '', settings = {} } = {}) {
   if (!WORKFLOW_EVENTS[event]) return [];
   const rules = listWorkflows(db).filter(w => w.event === event);
   if (!rules.length) return [];
@@ -146,7 +224,7 @@ export function runWorkflowsForEvent(db, event, { entityType, entityId, actor = 
     let error = '';
     if (matched) {
       try {
-        for (const step of rule.steps) runStep(db, settings, { step, ctxInfo, actor, ip, rule });
+        for (const step of rule.steps) await runStep(db, settings, { step, ctxInfo, actor, ip, rule });
       } catch (e) {
         error = e.message || String(e);
       }
@@ -166,7 +244,7 @@ export function runWorkflowsForEvent(db, event, { entityType, entityId, actor = 
   return results;
 }
 
-function runStep(db, settings, { step, ctxInfo, actor, ip, rule }) {
+async function runStep(db, settings, { step, ctxInfo, actor, ip, rule }) {
   const cfg = step.config || {};
   switch (step.type) {
     case 'transition_status': {
@@ -223,6 +301,17 @@ function runStep(db, settings, { step, ctxInfo, actor, ip, rule }) {
       if (res.failed.length) throw new Error(res.failed[0].error);
       return;
     }
+    case 'send_messenger': {
+      const raw = String(cfg.text || '').trim();
+      if (!raw) throw new Error('متن پیام گام خالی است.');
+      // جایگزینی ${field} با دادهٔ موجودیت
+      const text = raw.replace(/\$\{\s*([A-Za-z0-9_]+)\s*\}/g, (m, key) => {
+        const v = ctxInfo.data ? ctxInfo.data[key] : undefined;
+        return v === undefined || v === null ? m : String(v);
+      });
+      await sendTextMessage(db, text, typeof cfg.extra === 'object' && cfg.extra ? cfg.extra : {});
+      return;
+    }
     default:
       throw new Error('نوع گام پشتیبانی نمی‌شود.');
   }
@@ -239,4 +328,58 @@ export function workflowRunsFor(db, { entityType = '', entityId = null, workflow
   const w = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
   const lim = Math.min(Math.max(Number(limit) || 100, 1), 500);
   return db.prepare(`SELECT * FROM workflow_runs ${w} ORDER BY id DESC LIMIT ${lim}`).all(...params);
+}
+
+// ---------- زمان‌بندی: انتخاب قواعد «سررسیدشده» ----------
+
+// scheduleOf: زمان‌بندی ذخیره‌شدهٔ قاعده را به شکل نرمال‌شده برمی‌گرداند
+export function scheduleOf(workflow) {
+  if (!workflow) return null;
+  if (workflow.schedule_kind === 'daily' && workflow.schedule_time) {
+    return parseSchedule({ kind: 'daily', time: workflow.schedule_time });
+  }
+  if (workflow.schedule_kind === 'interval' && workflow.schedule_interval_minutes) {
+    return parseSchedule({ kind: 'interval', minutes: workflow.schedule_interval_minutes });
+  }
+  return null;
+}
+
+// dueWorkflows: قواعد زمان‌بندی‌شدهٔ فعالی که زمان اجرای آن‌ها رسیده است.
+// opts: { now?: Date } — برای آزمون قطعی قابل تزریق است.
+export function dueWorkflows(db, { now = new Date() } = {}) {
+  const nowMs = now.getTime();
+  const today = tehranDateStr(now);
+  const rules = listWorkflows(db).filter(w => SCHEDULED_EVENTS.includes(w.event));
+  const due = [];
+  for (const rule of rules) {
+    const sched = scheduleOf(rule);
+    if (!sched) continue;
+    const last = db.prepare('SELECT last_run_at, last_run_date FROM workflow_schedules WHERE workflow_id=?').get(rule.id);
+    if (sched.kind === 'daily') {
+      // اگر امروز قبلاً اجرا شده، دوباره اجرا نمی‌شود
+      if (last?.last_run_date === today) continue;
+      const p = tehranParts(now);
+      const dueNow = p.hour > sched.hour || (p.hour === sched.hour && p.minute >= sched.minute);
+      if (!dueNow) continue;
+      due.push(rule);
+    } else {
+      // بازه‌ای: از آخرین اجرا باید فاصله گذشته باشد.
+      // نخستین اجرا (بدون اجرای قبلی) بلافاصله پس از ایجاد قاعده سررسید است.
+      if (!last?.last_run_at) { due.push(rule); continue; }
+      const base = new Date(last.last_run_at).getTime();
+      if (!Number.isFinite(base)) { due.push(rule); continue; }
+      if (nowMs - base < sched.minutes * 60000) continue;
+      due.push(rule);
+    }
+  }
+  return due;
+}
+
+// markWorkflowRun: ثبت «آخرین زمان اجرا» قاعده تا در چرخهٔ بعدی دوباره اجرا نشود.
+export function markWorkflowRun(db, workflowId, { now = new Date() } = {}) {
+  const id = Number(workflowId);
+  db.prepare(`INSERT INTO workflow_schedules(workflow_id,last_run_at,last_run_date) VALUES(?,?,?)
+    ON CONFLICT(workflow_id) DO UPDATE SET last_run_at=excluded.last_run_at, last_run_date=excluded.last_run_date`)
+    .run(id, now.toISOString(), tehranDateStr(now));
+  return true;
 }

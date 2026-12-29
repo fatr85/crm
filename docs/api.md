@@ -56,15 +56,28 @@
 | مسیر | متد | توضیح |
 |---|---|---|
 | `/admin/workflows` | GET | فهرست ورک‌فلوها + فرم ایجاد + تاریخچهٔ اجرا |
-| `/admin/workflows` | POST | ایجاد: `name*`, `event*`، `conditions_json` (آرایهٔ JSON)، `steps_json*` (آرایهٔ JSON)، `description` |
+| `/admin/workflows` | POST | ایجاد: `name*`, `event*`، `conditions_json` (آرایهٔ JSON)، `steps_json*` (آرایهٔ JSON)، `description`، و در صورت رویداد زمان‌بندی‌شده: `schedule_kind` (`daily`\|`interval`)، `schedule_time` (`HH:MM` برای `daily`)، `schedule_interval_minutes` (برای `interval`) |
 | `/admin/workflows/:id/toggle` | POST | فعال/غیرفعال کردن |
 | `/admin/workflows/:id/delete` | POST | حذف نرم (تاریخچهٔ اجرا حفظ می‌شود) |
 
-**رویدادها:** `appointment.created`، `appointment.status_changed`، `appointment.cancelled`، `customer.created`، `customer.updated`، `animal.created`، `medical_record.created`
+**رویدادها:** `appointment.created`، `appointment.status_changed`، `appointment.cancelled`، `customer.created`، `customer.updated`، `animal.created`، `medical_record.created`، `scheduled.daily`، `scheduled.interval`
+
+**زمان‌بندی (فاز ۱۰):** برای `scheduled.daily` ساعت `HH:MM` **به وقت تهران** و برای `scheduled.interval` فاصلهٔ `schedule_interval_minutes` (۱ تا ۴۳۲۰۰) لازم است. رویداد `scheduled.*` بدون زمان‌بندی و رویداد رویدادمحور **همراه** زمان‌بندی هر دو رد می‌شوند (پیام خطای فارسی). اجرای این قواعد از راه `node server.js --cron` (cron job هاست) انجام می‌شود.
 
 **شرط:** `{field, op, value}` با `op` ∈ `eq`، `ne`، `in`، `contains`، `gt`، `gte`، `lt`، `lte`، `exists`. همهٔ شرط‌ها با AND ترکیب می‌شوند؛ فهرست خالی یعنی همهٔ رکوردها.
 
-**گام:** `{type, config}` با `type` ∈ `transition_status`، `add_note`، `notify`، `run_action`. گام‌ها به‌ترتیب اجرا می‌شوند؛ خطای یک گام اجرا را `failed` می‌کند ولی عملیات اصلی را نمی‌شکند.
+**گام:** `{type, config}` با `type` ∈ `transition_status`، `add_note`، `notify`، `run_action`، `send_messenger`. گام‌ها به‌ترتیب اجرا می‌شوند؛ خطای یک گام اجرا را `failed` می‌کند ولی عملیات اصلی را نمی‌شکند.
+
+**گام `send_messenger`:** `config.text` متن پیام است و می‌تواند از قالب‌های `${name}`، `${phone}`، `${email}` و سایر فیلدهای موجودیت استفاده کند. پیام به «شناسهٔ چت» ثابتِ تنظیمات پیام‌رسان فرستاده می‌شود و در `workflow_runs` با وضعیت `success`/`failed` ثبت می‌گردد.
+
+### پنل پیام‌رسان (فاز ۱۰)
+| مسیر | متد | توضیح |
+|---|---|---|
+| `/admin/messenger` | GET | وضعیت اتصال، فرم ارسال پیام آزمایشی، فرم نشانی پایهٔ API |
+| `/admin/messenger/test` | POST | ارسال پیام آزمایشی: `message*` — نتیجه به `/admin/messenger?ok=...` یا `?err=...` (فارسی) هدایت می‌شود |
+| `/admin/messenger/api-base` | POST | ذخیرهٔ نشانی پایهٔ API: `api_base` (خالی = سرویس پیش‌فرض؛ باید با `http://` یا `https://` شروع شود) |
+
+همهٔ سه مسیر **فقط برای نقش مدیر** است و به CSRF نیاز دارد. توکن پیام‌رسان هرگز در پاسخ HTML به‌صورت خام نمایش داده نمی‌شود (پوشانده: `123:•••BC`).
 
 ### ویزارد نصب (عمومی، فقط پیش از نصب)
 | مسیر | متد | توضیح |

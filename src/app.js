@@ -16,6 +16,7 @@ import * as A from './actions.js';
 import * as W from './workflow.js';
 import * as VA from './views-actions.js';
 import * as INSTALL from './install.js';
+import * as MSG from './messenger.js';
 
 const ROLE_HOME = { admin: '/admin', doctor: '/doctor', customer: '/customer', receptionist: '/admin/customers' };
 const APPT_JOIN = `SELECT a.*, u.name AS doctor_name, c.name AS customer_name, an.name AS animal_name, an.species_id, an.is_visited AS animal_visited
@@ -843,8 +844,15 @@ export function createApp({ db, dbPath }) {
             try { steps = form.steps_json && String(form.steps_json).trim() ? JSON.parse(String(form.steps_json)) : []; }
             catch { return redirect('/admin/workflows?err=' + encodeURIComponent('گام‌ها باید JSON معتبر باشد.')); }
             if (!Array.isArray(conditions) || !Array.isArray(steps)) return redirect('/admin/workflows?err=' + encodeURIComponent('شرط‌ها و گام‌ها باید آرایهٔ JSON باشند.'));
+            // زمان‌بندی اختیاری: فقط اگر نوع آن انتخاب شده باشد
+            let schedule = null;
+            const kind = String(form.schedule_kind || '');
+            if (kind) {
+              if (kind === 'daily') schedule = { kind: 'daily', time: String(form.schedule_time || '').trim() };
+              else if (kind === 'interval') schedule = { kind: 'interval', minutes: Number(form.schedule_interval_minutes) };
+            }
             try {
-              W.createWorkflow(db, { name, event: String(form.event || ''), conditions, steps, description: String(form.description || ''), createdBy: user.id });
+              W.createWorkflow(db, { name, event: String(form.event || ''), conditions, steps, description: String(form.description || ''), schedule, createdBy: user.id });
               return redirect('/admin/workflows?ok=' + encodeURIComponent('ورک‌فلو ثبت شد.'));
             } catch (e) { return redirect('/admin/workflows?err=' + encodeURIComponent(e.message)); }
           }
@@ -865,6 +873,40 @@ export function createApp({ db, dbPath }) {
           if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', 'مدیریت ورک‌فلو فقط برای مدیر کلینیک است.');
           try { W.deleteWorkflow(db, wfDel[1]); } catch (e) { return redirect('/admin/workflows?err=' + encodeURIComponent(e.message)); }
           return redirect('/admin/workflows?ok=' + encodeURIComponent('ورک‌فلو حذف شد.'));
+        }
+
+        // ===== پیام‌رسان (فقط مدیر): وضعیت اتصال و ارسال پیام آزمایشی =====
+        if (pathname === '/admin/messenger') {
+          if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', 'پنل پیام‌رسان فقط برای مدیر کلینیک است.');
+          const info = MSG.messengerInfo(db);
+          return page(200, 'پیام‌رسان', VA.messengerPage({
+            csrf, info,
+            error: q.err ? String(q.err) : '',
+            ok: q.ok ? String(q.ok) : '',
+          }), '/admin/messenger');
+        }
+        if (pathname === '/admin/messenger/test' && req.method === 'POST') {
+          if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', 'پنل پیام‌رسان فقط برای مدیر کلینیک است.');
+          const text = String(form.message || '').trim();
+          if (!text) return redirect('/admin/messenger?err=' + encodeURIComponent('متن پیام خالی است.'));
+          try {
+            await MSG.sendTextMessage(db, text);
+            audit(db, { actor: user, action: 'messenger.test', entityType: 'settings', ip, importance: 'medium', after: { chars: text.length } });
+            return redirect('/admin/messenger?ok=' + encodeURIComponent('پیام آزمایشی با موفقیت ارسال شد.'));
+          } catch (e) {
+            return redirect('/admin/messenger?err=' + encodeURIComponent('ارسال پیام ناموفق بود: ' + e.message));
+          }
+        }
+
+        if (pathname === '/admin/messenger/api-base' && req.method === 'POST') {
+          if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', 'پنل پیام‌رسان فقط برای مدیر کلینیک است.');
+          const base = String(form.api_base || '').trim().replace(/\/+$/, '');
+          if (base && !/^https?:\/\/[^\s]+$/i.test(base)) {
+            return redirect('/admin/messenger?err=' + encodeURIComponent('نشانی پایهٔ API معتبر نیست (باید با http:// یا https:// شروع شود).'));
+          }
+          setSetting(db, 'messenger_api_base', base, user.id);
+          audit(db, { actor: user, action: 'messenger.api_base', entityType: 'settings', ip, importance: 'low', after: { hasCustom: !!base } });
+          return redirect('/admin/messenger?ok=' + encodeURIComponent('نشانی پایهٔ API ذخیره شد.'));
         }
 
         // تنظیمات (فقط مدیر)
@@ -959,7 +1001,8 @@ export function createApp({ db, dbPath }) {
     // fireWorkflow: اجرای قواعد ورک‌فلو متناسب با رخداد (خطا هرگز عملیات اصلی را نمی‌شکند)
     function fireWorkflow(event, entityType, entityId) {
       try {
-        W.runWorkflowsForEvent(db, event, { entityType, entityId, actor: user, ip, settings: s });
+        const p = W.runWorkflowsForEvent(db, event, { entityType, entityId, actor: user, ip, settings: s });
+        if (p && typeof p.catch === 'function') p.catch(e => console.error('workflow error', event, e.message));
       } catch (e) { console.error('workflow error', event, e.message); }
     }
     // گذار وضعیت نوبت + انتشار رخدادهای ورک‌فلو متناظر

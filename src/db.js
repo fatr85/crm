@@ -249,11 +249,20 @@ CREATE TABLE IF NOT EXISTS workflows (
   event TEXT NOT NULL,
   conditions_json TEXT NOT NULL DEFAULT '[]',
   steps_json TEXT NOT NULL DEFAULT '[]',
+  schedule_kind TEXT DEFAULT NULL CHECK (schedule_kind IS NULL OR schedule_kind IN ('daily','interval')),
+  schedule_time TEXT DEFAULT NULL,
+  schedule_interval_minutes INTEGER DEFAULT NULL,
   is_active INTEGER NOT NULL DEFAULT 1,
   created_by INTEGER, deleted_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_workflows_event ON workflows(event, is_active, deleted_at);
+
+-- آخرین زمان اجرای قواعد زمان‌بندی‌شده (برای جلوگیری از اجرای تکراری)
+CREATE TABLE IF NOT EXISTS workflow_schedules (
+  workflow_id INTEGER PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
+  last_run_at TEXT, last_run_date TEXT
+);
 
 -- ---------- تاریخچهٔ اجرای ورک‌فلو ----------
 CREATE TABLE IF NOT EXISTS workflow_runs (
