@@ -9,6 +9,7 @@ import { seedDemo } from './src/seed.js';
 import * as BK from './src/backup.js';
 import { notify } from './src/audit.js';
 import { tehranParts, tehranDateStr, fmtJalali, addDays } from './src/time.js';
+import { runInsuranceReminders } from './src/workflows.js';
 
 const DB_PATH = process.env.DB_PATH || new URL('./data/clinic.db', import.meta.url).pathname;
 const PORT = Number(process.env.PORT || 3000);
@@ -19,6 +20,9 @@ function cronTick(db) {
   const nowTehran = tehranParts(new Date());
   const hhmm = `${String(nowTehran.hour).padStart(2, '0')}:${String(nowTehran.minute).padStart(2, '0')}`;
   const today = tehranDateStr(new Date());
+  // هشدار انقضای بیمه/شناسنامه دامی (ورک‌فلوی insurance.expiring، هر مدرک روزی یک‌بار)
+  let insurance = null;
+  try { insurance = runInsuranceReminders(db, s); } catch (e) { insurance = { error: String(e.message || e) }; }
   // بکاپ روزانه: اگر زمان گذشته و امروز بکاپ موفق نداریم
   let backupResult = null;
   if (s.backup_enabled === '1' && (s.backup_time || '02:00') <= hhmm) {
@@ -44,7 +48,7 @@ function cronTick(db) {
       reminders++;
     }
   }
-  return Promise.resolve({ reminders, checkedAtTehran: hhmm });
+  return Promise.resolve({ reminders, insurance, checkedAtTehran: hhmm });
 }
 
 async function main() {

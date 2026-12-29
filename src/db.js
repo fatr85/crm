@@ -3,8 +3,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_WORKFLOWS } from './workflows.js';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT);
@@ -226,6 +227,46 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, is_read);
+
+-- اکشن‌ها و ورک‌فلوهای CRM (اتوماسیون): رویداد + شرط‌ها + اکشن‌ها
+CREATE TABLE IF NOT EXISTS workflows (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  trigger_event TEXT NOT NULL,
+  conditions_json TEXT NOT NULL DEFAULT '[]',
+  actions_json TEXT NOT NULL DEFAULT '[]',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  runs_count INTEGER NOT NULL DEFAULT 0,
+  last_run_at TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_workflows_trigger ON workflows(trigger_event, is_active);
+
+CREATE TABLE IF NOT EXISTS workflow_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  workflow_id INTEGER NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  trigger_event TEXT NOT NULL,
+  entity_type TEXT DEFAULT '',
+  entity_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'success' CHECK (status IN ('success','skipped','error')),
+  message TEXT DEFAULT '',
+  context_json TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_wfr_workflow ON workflow_runs(workflow_id, id);
+CREATE INDEX IF NOT EXISTS idx_wfr_entity ON workflow_runs(trigger_event, entity_id, created_at);
+
+-- اقدامات و یادداشت‌های CRM روی پرونده مشتری (تماس، پیام، پیگیری، ...)
+CREATE TABLE IF NOT EXISTS customer_activities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  customer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('call','message','note','followup','meeting')),
+  subject TEXT NOT NULL, body TEXT DEFAULT '',
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_activity_customer ON customer_activities(customer_id, id);
 `;
 
 export const DEFAULT_SETTINGS = {
@@ -241,8 +282,19 @@ export const DEFAULT_SETTINGS = {
   session_lifetime_hours: '12', max_failed_logins: '5', lockout_minutes: '15',
   backup_enabled: '1', backup_time: '02:00', backup_retention: '14', backup_encrypt: '0',
   messenger_type: 'telegram', messenger_token_enc: '', messenger_chat_id: '',
+  workflow_enabled: '1', insurance_remind_days: '30',
   installed: '0',
 };
+
+// ورک‌فلوهای پیش‌فرض اتوماسیون؛ فقط اگر جدول خالی باشد (یک‌بار پس از اولین باز کردن پایگاه‌داده)
+function seedWorkflows(db) {
+  try {
+    if (db.prepare('SELECT COUNT(*) c FROM workflows').get().c > 0) return;
+    const ins = db.prepare('INSERT INTO workflows(title,trigger_event,conditions_json,actions_json,is_active,created_by) VALUES(?,?,?,?,1,NULL)');
+    for (const w of DEFAULT_WORKFLOWS)
+      ins.run(w.title, w.trigger_event, JSON.stringify(w.conditions || []), JSON.stringify(w.actions || []));
+  } catch (e) { console.error('seedWorkflows failed:', e.message); }
+}
 
 export function openDb(dbPath) {
   if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
@@ -252,6 +304,7 @@ export function openDb(dbPath) {
   db.prepare("INSERT OR IGNORE INTO schema_meta(key,value) VALUES('version',?)").run(String(SCHEMA_VERSION));
   const ins = db.prepare('INSERT OR IGNORE INTO settings(key,value,is_secret) VALUES(?,?,?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) ins.run(k, v, k === 'messenger_token_enc' ? 1 : 0);
+  seedWorkflows(db);
   return db;
 }
 

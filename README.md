@@ -8,8 +8,9 @@
   - مدیر: `admin@clinic.local` / `admin123`
   - پزشک: `doctor@clinic.local` / `doctor123`
   - مشتری: `customer@clinic.local` / `customer123`
-- **نصب روی cPanel بدون SSH:** راهنمای گام‌به‌گام در [`docs/deployment/cpanel-install.md`](docs/deployment/cpanel-install.md). نصب اولیه با ویزارد وب (`/install`) انجام و قفل می‌شود.
-- **تست‌ها:** `npm test` (۳۸ تست خودکار).
+- **ویزارد نصب آسان (چهار مرحله):** بررسی خودکار پیش‌نیازهای هاست، اطلاعات کلینیک و مدیر، تنظیمات نوبت‌دهی، و داده نمونه. راهنمای گام‌به‌گام در [`docs/deployment/cpanel-install.md`](docs/deployment/cpanel-install.md); پس از نصب `/install` قفل می‌شود.
+- **اکشن‌ها و ورک‌فلوهای CRM:** تعریف ورک‌فلو (رویداد + شرط + اکشن اعلان/لاگ) از پنل مدیر؛ فعالیت‌های CRM روی پرونده مشتری؛ هشدار انقضای بیمه و شناسنامه دامی. شرح در [`docs/user-guide.md`](docs/user-guide.md) و ADR-006.
+- **تست‌ها:** `npm test` (۵۰ تست خودکار).
 
 ## مهم — محدودیت هاست
 این نسخه روی **Node.js** اجرا می‌شود (تصمیم معماری ADR-002 در [`docs/DECISIONS.md`](docs/DECISIONS.md) با شواهد محیطی ثبت شده است). روی cPanel باید قابلیت **Setup Node.js App با Node 22** موجود باشد؛ در غیر این صورت بسته روی آن هاست اجرا نمی‌شود. نصب روی cPanel واقعی مشتری در این محیط تست نشده و ادعایی از آن نمی‌شود — جزئیات در [`docs/ISSUES.md`](docs/ISSUES.md).
