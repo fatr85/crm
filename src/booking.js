@@ -2,6 +2,24 @@
 import { tehranParts, tehranDateStr, fromTehranDateTime, weekStartTehran, addDays } from './time.js';
 import { jalaliToGregorian, gregorianToJalali } from './jalali.js';
 import { audit, notify } from './audit.js';
+import { runWorkflows } from './workflows.js';
+
+// ساخت زمینه یکپارچه نوبت برای ورک‌فلوها (نام حیوان/پزشک/مشتری + زمان شمسی)
+function appointmentContext(db, appt, extra = {}) {
+  const animal = db.prepare('SELECT name FROM animals WHERE id=?').get(appt.animal_id);
+  const doc = db.prepare('SELECT name FROM users WHERE id=?').get(appt.doctor_id);
+  const cust = db.prepare('SELECT name FROM users WHERE id=?').get(appt.customer_id);
+  return {
+    id: appt.id, doctor_id: appt.doctor_id, customer_id: appt.customer_id, animal_id: appt.animal_id,
+    animal_name: animal?.name || '', doctor_name: doc?.name || '', customer_name: cust?.name || '',
+    starts_at: appt.starts_at, status: appt.status, reason: appt.cancel_reason || '', ...extra,
+  };
+}
+// خطای ورک‌فلو نباید عملیات اصلی را بشکند
+function fireWorkflows(db, settings, event, entity, actor, ip, extra = {}) {
+  try { runWorkflows(db, settings, { event, entity, actor, ip, extra: { actor_name: actor?.name || '', ...extra } }); }
+  catch (e) { console.error('workflow run failed:', e.message); }
+}
 
 export class BookingError extends Error {
   constructor(message, code = 422) { super(message); this.code = code; this.statusCode = code; }
@@ -142,7 +160,9 @@ export function createAppointment(db, settings, opts) {
     audit(db, { actor, action: 'appointment.create', entityType: 'appointment', entityId: id, after: { doctorId, customerId, animalId, startsAt: startsAt.toISOString(), seriesId }, importance: 'medium' });
     notify(db, doctorId, 'نوبت جدید', `نوبت جدید برای حیوان «${animal.name}» در انتظار تأیید ثبت شد`);
     if (customerId !== actor.id) notify(db, customerId, 'نوبت شما ثبت شد', 'نوبت شما ثبت و در انتظار تأیید پزشک است');
-    return db.prepare('SELECT * FROM appointments WHERE id=?').get(id);
+    const created = db.prepare('SELECT * FROM appointments WHERE id=?').get(id);
+    fireWorkflows(db, settings, 'appointment.created', appointmentContext(db, created), actor, '');
+    return created;
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch {}
     if (e instanceof BookingError) throw e;
@@ -159,7 +179,9 @@ export function transitionAppointment(db, settings, { actor, appointmentId, to, 
     const sets0 = ['status=?', 'cancelled_by=?', 'cancelled_at=?', 'cancel_reason=?'];
     db.prepare(`UPDATE appointments SET ${sets0.join(',')} WHERE id=?`).run(to, actor?.id ?? null, new Date().toISOString(), reason || '', appt.id);
     audit(db, { actor, action: `appointment.${to}`, entityType: 'appointment', entityId: appt.id, before: { status: appt.status }, after: { status: to, reason, internal: true }, ip, importance: 'medium' });
-    return db.prepare('SELECT * FROM appointments WHERE id=?').get(appt.id);
+    const internalRow = db.prepare('SELECT * FROM appointments WHERE id=?').get(appt.id);
+    fireWorkflows(db, settings, `appointment.${to}`, appointmentContext(db, internalRow, { internal: 1 }), actor, ip);
+    return internalRow;
   }
 
   // قواعد بازیگر
@@ -192,6 +214,7 @@ export function transitionAppointment(db, settings, { actor, appointmentId, to, 
   const statusFa = { confirmed: 'تأیید شد', cancelled: 'لغو شد', done: 'انجام شد', no_show: 'عدم حضور ثبت شد' }[to];
   if (appt.customer_id !== actor.id) notify(db, appt.customer_id, 'وضعیت نوبت به‌روز شد', `نوبت شما ${statusFa}`);
   if (appt.doctor_id !== actor.id && actor.role === 'customer') notify(db, appt.doctor_id, 'وضعیت نوبت به‌روز شد', `نوبت ${statusFa}`);
+  fireWorkflows(db, settings, `appointment.${to}`, appointmentContext(db, afterRow, { reason }), actor, ip);
   return afterRow;
 }
 
@@ -234,6 +257,11 @@ export function createVaccineSeries(db, settings, { actor, doctorId, customerId,
     }
   }
   audit(db, { actor, action: 'series.create', entityType: 'appointment_series', entityId: seriesId, after: { intervalType, count: created.length, skipped: skipped.length }, importance: 'medium' });
+  fireWorkflows(db, settings, 'vaccine.series_created', {
+    id: seriesId, doctor_id: doctorId, customer_id: customerId, animal_id: animalId,
+    animal_name: db.prepare('SELECT name FROM animals WHERE id=?').get(animalId)?.name || '',
+    interval_type: intervalType,
+  }, actor, '', { created_count: created.length, skipped_count: skipped.length });
   return { seriesId, created, skipped };
 }
 
@@ -249,5 +277,8 @@ export function cancelSeries(db, settings, { actor, seriesId, ip = '' }) {
     catch { /* رد شونده‌ها (مثلاً گذشته) نادیده */ }
   }
   audit(db, { actor, action: 'series.cancel', entityType: 'appointment_series', entityId: seriesId, after: { cancelledCount: n }, ip, importance: 'medium' });
+  fireWorkflows(db, settings, 'vaccine.series_cancelled', {
+    id: seriesId, doctor_id: series.doctor_id, customer_id: series.customer_id, animal_id: series.animal_id,
+  }, actor, ip, { cancelled_count: n });
   return n;
 }
