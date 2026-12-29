@@ -32,3 +32,16 @@
 
 ## نیازمندی غیرقابل مذاکره (امنیت پیش‌فرض)
 مسیرهای خصوصی بدون احراز هویت مسدودند: تست `auth` (مهمان → 302/401) و `rbac` (عکس خصوصی، پرونده دیگران) — ✅ کامل.
+
+
+## نیازمندی‌های نسخه ۲ (CRM، اتوماسیون، ویزارد)
+| # | نیازمندی | پیاده‌سازی | آزمون |
+|---|---|---|---|
+| R26 | CRM عمومی: شرکت، مخاطب، سرنخ، معامله، قیف، وظیفه، برچسب، تایم‌لاین و داشبورد KPI | `src/crm.js`, `src/views-crm.js`, `src/crm-routes.js` | `test/crm.test.js` |
+| R27 | تبدیل سرنخ به مخاطب+معامله و جلوگیری از تبدیل تکراری | `crm.convertLead` | `test/crm.test.js` |
+| R28 | مجوز مستقل CRM (مشاهده/مدیریت) و کنترل سمت سرور | `src/security.js` PERMISSIONS، `handleCrmRoutes` | `test/crm.test.js` |
+| R29 | موتور ورک‌فلو تریگر→شرط→اکشن با اجرای واقعی و لاگ | `src/automation.js` | `test/automation.test.js` |
+| R30 | بیلدر گرافیکی، قالب‌های آماده، اجرای آزمایشی و تاریخچه | `src/views-automation.js`, `/automation/*` | `test/automation.test.js` |
+| R31 | اکشن‌های تأخیری با صف، وب‌هوک امن و تریگر وظیفه عقب‌افتاده | `workflow_queue`, `runQueue`, `validateWebhookUrl`, `cronTick` | `test/automation.test.js` |
+| R32 | ویزارد نصب ۶ مرحله‌ای با پیش‌بررسی محیط و اعتبارسنجی مرحله‌ای | `src/install-wizard.js`, `src/views-automation.js`, `src/app.js` | `test/install-wizard.test.js` |
+| R33 | انتخاب داده اولیه/قالب ورک‌فلو در نصب، قفل نصب و سازگاری مسیر قدیمی | `src/install-run.js` | `test/install-wizard.test.js`, `test/auth.test.js` |

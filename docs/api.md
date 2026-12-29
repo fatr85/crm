@@ -6,7 +6,7 @@
 | مسیر | روش | توضیح |
 |---|---|---|
 | `/login` | GET/POST | ورود؛ CSRF پیش‌نشست؛ قفل حساب پس از تلاش ناموفق |
-| `/install` | GET/POST | ویزارد نصب؛ فقط پیش از قفل نصب فعال است |
+| `/install` | GET/POST | ویزارد نصب ۶ مرحله‌ای (`?step=1..6`، `wizard=1`)؛ پیش از قفل نصب فعال است. مسیر تک‌مرحله‌ای قدیمی هم پشتیبانی می‌شود |
 | `/health` | GET | ‏`{status:'ok', installed:boolean}` — بدون داده عملیاتی |
 | `/brand/logo` | GET | لوگوی وایت‌لیبل در صورت تنظیم |
 
@@ -54,3 +54,41 @@
 
 ## زمان و تقویم
 ذخیره‌سازی: ISO-8601 ‏UTC در DB. نمایش: شمسی با `Asia/Tehran`. ورودی تاریخ در فرم‌ها شمسی (`1405/10/06`) با ارقام فارسی یا انگلیسی؛ تولد/اعتبار بیمه در فرم میلادی (`type=date`) و نمایش شمسی.
+
+
+## لایه CRM عمومی (مجوز: `crm.view` برای مشاهده، `crm.manage` برای تغییر)
+| مسیر | روش | توضیح |
+|---|---|---|
+| `/crm` | GET | داشبورد CRM: KPI، قیف، وظایف، فعالیت‌ها، اجراهای اخیر (`?pipeline=`) |
+| `/crm/contacts` | GET | فهرست/جستجو/فیلتر مخاطبین (`q`, `status`, `company`) |
+| `POST /crm/contacts/new` | POST | `name*`, `email`, `phone`, `job_title`, `company_id`, `owner_id`, `source`, `status`, `score`, `notes` |
+| `/crm/contacts/:id` | GET | پروفایل + معاملات + وظایف + برچسب + تایم‌لاین |
+| `POST /crm/contacts/:id/{note|tag|delete}` | POST | یادداشت (`kind`, `body`)، برچسب (`tag`)، حذف نرم |
+| `/crm/companies`, `POST /crm/companies/new`, `/crm/companies/:id`, `POST /crm/companies/:id/{delete}` | — | مدیریت شرکت‌ها |
+| `/crm/leads` | GET | فهرست سرنخ‌ها (`q`, `status`) |
+| `POST /crm/leads/new` | POST | `name*`, `email`, `phone`, `company_name`, `source`, `status`, `score`, `owner_id`, `notes` |
+| `POST /crm/leads/:id/status` | POST | `status` (به‌جز `converted`) — تریگر `lead.status_changed` |
+| `POST /crm/leads/:id/convert` | POST | تبدیل یک‌باره به مخاطب + معامله؛ خطای ۴۰۹ در تکرار |
+| `/crm/deals` | GET | برد Kanban + فهرست (`pipeline`, `status`, `q`) |
+| `/crm/deals/new`, `POST /crm/deals/new` | GET/POST | `title*`, `contact_id`, `company_id`, `pipeline_id`, `stage_id`, `amount`, `currency`, `expected_close_j` (شمسی), `owner_id`, `source` |
+| `/crm/deals/:id` | GET | جزئیات + وظایف + تایم‌لاین |
+| `POST /crm/deals/:id/{edit|stage|close|note|delete}` | POST | ویرایش، تغییر مرحله (`stage_id`)، بستن (`status=won|lost`, `reason`)، یادداشت (+`also_task`, `task_due_j`)، حذف نرم |
+| `/crm/tasks` | GET | وظایف (`status=open|done|`, `assignee`) |
+| `POST /crm/tasks/new`, `POST /crm/tasks/:id/complete` | POST | ساخت و تکمیل وظیفه (`due_j` شمسی) |
+| `/crm/pipelines` | GET | مدیریت قیف‌ها و مراحل |
+| `POST /crm/pipelines/new`, `/crm/pipelines/:id/default`, `/crm/pipelines/:id/stages/new` | POST | ساخت قیف، تعیین پیش‌فرض، افزودن مرحله |
+
+خطاهای دامنه (اعتبارسنجی) به‌صورت ریدایرکت با `?err=` پیام فارسی برمی‌گردند؛ نبود مجوز ۴۰۳ و نبود رکورد ۴۰۴ است.
+
+## موتور اتوماسیون (مجوز: `automation.manage` — فقط مدیر)
+| مسیر | روش | توضیح |
+|---|---|---|
+| `/automation` | GET | فهرست ورک‌فلوها، آمار ۲۴ ساعت و گالری قالب‌ها |
+| `/automation/new` | GET/POST | ساخت ورک‌فلو؛ `entity`, `trigger_key`, `match_mode=all|any`, `conditions_json`, `actions_json`, `is_active` |
+| `/automation/:id` | GET | جزئیات، شرط‌ها/اکشن‌ها، اجرای آزمایشی، تاریخچه |
+| `/automation/:id/edit` | GET/POST | ویرایش ورک‌فلو |
+| `POST /automation/:id/{toggle|delete|test}` | POST | روشن/خاموش، حذف، اجرای آزمایشی (`entity_id`) |
+| `POST /automation/templates/:key` | POST | ساخت ورک‌فلو از قالب آماده (بدون تکرار) |
+| `/automation/runs` | GET | تاریخچه اجرا (`workflow`, `status`) |
+
+اعتبارسنجی سمت سرور: حداکثر ۲۰ شرط/۲۰ اکشن، فیلدهای مجاز هر موجودیت، فیلدهای قابل تغییر سفید‌شده و رد آدرس وب‌هوک داخلی (۴۰۳/۴۰۰ یا پیام فرم).

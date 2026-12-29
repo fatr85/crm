@@ -46,6 +46,7 @@ export function layout({ settings, user, title, body, active = '', csrf = '', no
     menu.push(
       ['/admin', 'داشبورد', '🏠'], ['/admin/customers', 'مشتریان', '👥'], ['/admin/doctors', 'پزشکان', '🩺'],
       ['/admin/animals', 'حیوانات', '🐾'], ['/admin/calendar', 'تقویم کلینیک', '📅'],
+      ['/crm', 'CRM و معاملات', '💼'], ['/automation', 'اتوماسیون', '⚡'],
       ['/admin/reports', 'گزارش‌ها', '📊'], ['/admin/monitoring', 'مانیتورینگ و ممیزی', '🔎'],
       ['/admin/backups', 'بکاپ', '💾'], ['/admin/settings', 'تنظیمات', '⚙️'],
     );
@@ -54,7 +55,7 @@ export function layout({ settings, user, title, body, active = '', csrf = '', no
       ['/doctor', 'داشبورد من', '🏠'], ['/doctor/calendar', 'تقویم من', '📅'],
       ['/doctor/appointments', 'نوبت‌های من', '🗓️'], ['/doctor/patients', 'بیماران من', '🐾'],
       ['/doctor/book', 'ثبت نوبت', '➕'], ['/doctor/schedule', 'برنامه کاری من', '⏰'],
-      ['/doctor/audit', 'فعالیت‌های من', '🔎'],
+      ['/doctor/audit', 'فعالیت‌های من', '🔎'], ['/crm/contacts', 'مخاطبین CRM', '👤'],
     );
   } else if (role === 'customer') {
     menu.push(
@@ -66,6 +67,7 @@ export function layout({ settings, user, title, body, active = '', csrf = '', no
     menu.push(
       ['/admin/customers', 'مشتریان', '👥'], ['/admin/animals', 'حیوانات', '🐾'],
       ['/admin/calendar', 'تقویم', '📅'], ['/admin/book', 'ثبت نوبت', '➕'],
+      ['/crm', 'CRM و معاملات', '💼'], ['/crm/tasks', 'وظایف من', '✅'],
     );
   }
   const menuHtml = menu.map(([href, label, icon]) =>
@@ -77,7 +79,7 @@ export function layout({ settings, user, title, body, active = '', csrf = '', no
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)} | ${esc(appName)}</title>
-<meta name="description" content="${esc(clinicName)} — سامانه مدیریت کلینیک دامپزشکی و پت‌شاپ">
+<meta name="description" content="${esc(clinicName)} — ${esc(appName)}">
 <style>
 :root{--brand:${esc(brand)};--brand-dark:#0b4f4a;--bg:#f4f6f5;--card:#ffffff;--text:#1f2937;--muted:#6b7280;--border:#e5e7eb;--danger:#dc2626;--warning:#d97706;--success:#15803d;--radius:14px}
 *{box-sizing:border-box}
@@ -187,6 +189,27 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--brand);outline-o
 }
 @media print{.sidebar,.topbar .btn,.no-print{display:none!important}.main{padding:0}}
 :focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+/* --- CRM و اتوماسیون --- */
+.crm-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px;background:#fff;border:1px solid var(--border);border-radius:12px;padding:6px}
+.crm-tab{display:inline-flex;align-items:center;gap:4px;padding:7px 12px;border-radius:9px;font-size:13px;color:#374151;text-decoration:none}
+.crm-tab:hover{background:#f1f5f4;text-decoration:none}
+.crm-tab.active{background:var(--brand);color:#fff;font-weight:700}
+.kanban{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;align-items:flex-start}
+.kanban-col{min-width:230px;flex:1 0 230px;background:#f8faf9;border:1px solid var(--border);border-radius:12px;padding:8px}
+.kanban-head{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 4px 8px;font-size:13px;flex-wrap:wrap}
+.kanban-card{background:#fff;border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:8px;font-size:13px}
+.kanban-card a{color:var(--brand-dark);font-weight:700;text-decoration:none}
+.builder-box{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+.builder-row{display:grid;grid-template-columns:1.2fr 1fr 1.4fr auto;gap:6px;align-items:center;background:#f8faf9;border:1px solid var(--border);border-radius:10px;padding:8px}
+.builder-action{background:#f8faf9;border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:8px}
+.builder-action-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+.builder-action-head select{width:auto;min-width:220px}
+.builder-action-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:6px 10px;margin-top:6px}
+.bfield{display:block;margin:0}
+.bfield>span{display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
+.runlog{background:#0f172a;color:#e2e8f0;padding:10px;border-radius:8px;font-size:11px;overflow:auto;max-height:260px;direction:ltr;text-align:left}
+.checklist{list-style:none;padding:0;margin:0}
+@media(max-width:600px){.builder-row{grid-template-columns:1fr 1fr}.kanban-col{min-width:200px}}
 </style>
 </head>
 <body>
