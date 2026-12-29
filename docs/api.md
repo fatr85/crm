@@ -10,7 +10,18 @@
 | `/health` | GET | ‏`{status:'ok', installed:boolean}` — بدون داده عملیاتی |
 | `/brand/logo` | GET | لوگوی وایت‌لیبل در صورت تنظیم |
 
-پیش از نصب، همه مسیرهای دیگر به `/install` هدایت می‌شوند.
+پیش از نصب، همه مسیرهای دیگر به `/install` هدایت می‌شوند. ویزارد پنج مرحله دارد: `environment` ← `clinic` ← `admin` ← `capabilities` ← `confirm`. هر مرحله CSRF دارد؛ رمز خام مدیر در کوکی/پیش‌نویس ذخیره نمی‌شود. تأیید نهایی `installed=1` و `installed.lock` می‌سازد و پس از آن `/install` قفل است. قرارداد `POST /install` مستقیم با اطلاعات کلینیک/مدیر نیز برای سازگاری پشتیبانی می‌شود.
+
+## اتوماتیک‌سازی و قابلیت‌ها (فقط مدیر)
+- `GET /admin/automation`: فهرست ورک‌فلو‌ها و تاریخچه اجرا.
+- `GET/POST /admin/automation/new`: ساخت ورک‌فلو با `name`, `trigger_event`, تا سه شرط (`condition_field_N`, `condition_op_N`, `condition_value_N`) و تا شش اکشن (`action_type_N` و فیلدهای پیکربندی مرتبط).
+- `GET/POST /admin/automation/:id/edit`، `POST /admin/automation/:id/toggle` و `POST /admin/automation/:id/delete`.
+- `POST /admin/automation/:id/test`: فقط همان ورک‌فلو انتخاب‌شده را روی داده نمونه موجود اجرا می‌کند (سایر ورک‌فلوهای همان رویداد اجرا نمی‌شوند). اکشن‌های واقعی مانند تغییر وضعیت یا ارسال پیام انجام می‌شوند.
+- `GET /todos`: کارهای کاربر؛ مدیر با `?all=1` همه کارها را می‌بیند. `POST /todos/:id/complete` و `POST /todos/:id/reopen` فقط برای مالک یا مدیر مجاز است.
+- `GET/POST /admin/capabilities`: روشن/خاموش کردن ماژول‌های غیرهسته؛ ماژول‌های هسته همیشه فعال‌اند. غیرفعال‌بودن `workflows` هم اجرای رویدادی و هم اجرای مستقیم `runWorkflow` را متوقف می‌کند. غیرفعال‌بودن `appointments` قبل از ساخت/لغو سری واکسن بررسی شده و `freeSlots` نیز اسلات تولید نمی‌کند. غیرفعال‌بودن `white_label` از سرو شدن لوگوی سفارشی در `/brand/logo` جلوگیری می‌کند.
+- رویدادها: `appointment.booked/confirmed/cancelled/done/no_show`، `animal.created/visited`، `customer.created` و `medical.created`. نام قدیمی `appointment.created` نیز به‌عنوان alias با `appointment.booked` سازگار است تا ورک‌فلو‌های موجود بدون تغییر اجرا شوند.
+- اکشن‌ها: اعلان درون‌سامانه‌ای، یادآوری، ایجاد Todo، لاگ ممیزی، تغییر وضعیت نوبت و پیام تلگرام/بله. متغیرها با `{{customer.name}}` و مسیرهای مشابه در متن استفاده می‌شوند. موعد Todo در فرم شمسی (`YYYY/MM/DD`) دریافت و به ISO Gregorian ذخیره می‌شود.
+- مجوزهای `automation.manage` و `capabilities.manage` فقط برای مدیر است؛ بررسی در سرور انجام می‌شود.
 
 ## احراز و نشست
 - کوکی نشست `vc_session` ‏(HttpOnly، SameSite=Lax، Secure روی HTTPS)؛ نشست سمت سرور در جدول `sessions` با انقضای تنظیم‌پذیر (`session_lifetime_hours`).

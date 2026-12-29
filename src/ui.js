@@ -47,6 +47,7 @@ export function layout({ settings, user, title, body, active = '', csrf = '', no
       ['/admin', 'داشبورد', '🏠'], ['/admin/customers', 'مشتریان', '👥'], ['/admin/doctors', 'پزشکان', '🩺'],
       ['/admin/animals', 'حیوانات', '🐾'], ['/admin/calendar', 'تقویم کلینیک', '📅'],
       ['/admin/reports', 'گزارش‌ها', '📊'], ['/admin/monitoring', 'مانیتورینگ و ممیزی', '🔎'],
+      ['/admin/automation', 'ورک‌فلو', '⚡'], ['/admin/capabilities', 'قابلیت‌ها', '🧩'],
       ['/admin/backups', 'بکاپ', '💾'], ['/admin/settings', 'تنظیمات', '⚙️'],
     );
   } else if (role === 'doctor') {
@@ -68,6 +69,7 @@ export function layout({ settings, user, title, body, active = '', csrf = '', no
       ['/admin/calendar', 'تقویم', '📅'], ['/admin/book', 'ثبت نوبت', '➕'],
     );
   }
+  menu.push(['/todos', 'کارها', '✅']);
   const menuHtml = menu.map(([href, label, icon]) =>
     `<a class="nav-item ${active === href ? 'active' : ''}" href="${href}"><span aria-hidden="true">${icon}</span> ${esc(label)}</a>`).join('');
 

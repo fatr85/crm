@@ -2,6 +2,8 @@
 import { tehranParts, tehranDateStr, fromTehranDateTime, weekStartTehran, addDays } from './time.js';
 import { jalaliToGregorian, gregorianToJalali } from './jalali.js';
 import { audit, notify } from './audit.js';
+import { emitEvent } from './automation.js';
+import { isCapabilityEnabled } from './capabilities.js';
 
 export class BookingError extends Error {
   constructor(message, code = 422) { super(message); this.code = code; this.statusCode = code; }
@@ -33,6 +35,7 @@ function startsMin(startsAt, dateStr) {
 
 // اسلات‌های آزاد پزشک در یک تاریخ میلادی (رشته تهران) — با لحاظ استراحت و تعطیلی
 export function freeSlots(db, doctorId, gregDateStr, settings, { durationMin = null } = {}) {
+  if (!isCapabilityEnabled(db, 'appointments')) return [];
   if (isHoliday(db, doctorId, gregDateStr)) return [];
   const dayDate = new Date(Date.UTC(...gregDateStr.split('-').map(Number).map((v, i) => i === 1 ? v - 1 : v), 12));
   const weekday = dayDate.getUTCDay();
@@ -92,7 +95,9 @@ export function canTransition(from, to) { return (TRANSITIONS[from] || []).inclu
 // ایجاد نوبت با تراکنش فوری (BEGIN IMMEDIATE) و قفل ضمنی نوشتن SQLite + تریگر DB.
 // opts: {actor, doctorId, customerId, animalId, startsAtISO, reason, seriesId, vaccineTypeId, bypassLimits}
 export function createAppointment(db, settings, opts) {
-  const { actor, doctorId, customerId, animalId, reason = '', seriesId = null, vaccineTypeId = null, bypassLimits = false } = opts;
+  if (!isCapabilityEnabled(db, 'appointments')) throw new BookingError('ماژول نوبت‌دهی غیرفعال است', 403);
+  if (opts.actor?.role === 'customer' && !isCapabilityEnabled(db, 'online_booking')) throw new BookingError('رزرو آنلاین مشتری غیرفعال است', 403);
+  const { actor, doctorId, customerId, animalId, reason = '', seriesId = null, vaccineTypeId = null, bypassLimits = false, ip = '' } = opts;
   const startsAt = new Date(opts.startsAtISO);
   if (isNaN(startsAt)) throw new BookingError('زمان شروع نوبت نامعتبر است');
   const { duration, breakMin } = doctorDurationBreak(db, doctorId, settings);
@@ -142,6 +147,8 @@ export function createAppointment(db, settings, opts) {
     audit(db, { actor, action: 'appointment.create', entityType: 'appointment', entityId: id, after: { doctorId, customerId, animalId, startsAt: startsAt.toISOString(), seriesId }, importance: 'medium' });
     notify(db, doctorId, 'نوبت جدید', `نوبت جدید برای حیوان «${animal.name}» در انتظار تأیید ثبت شد`);
     if (customerId !== actor.id) notify(db, customerId, 'نوبت شما ثبت شد', 'نوبت شما ثبت و در انتظار تأیید پزشک است');
+    // اجرای ورک‌فلوهای رویداد «ثبت نوبت» (بدون انتظار؛ نباید جریان اصلی را ببندد)
+    emitEvent(db, 'appointment.booked', { appointmentId: id }, { actor, ip }).catch(() => {});
     return db.prepare('SELECT * FROM appointments WHERE id=?').get(id);
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch {}
@@ -152,14 +159,24 @@ export function createAppointment(db, settings, opts) {
 }
 
 export function transitionAppointment(db, settings, { actor, appointmentId, to, reason = '', ip = '', internal = false }) {
+  if (!isCapabilityEnabled(db, 'appointments')) throw new BookingError('ماژول نوبت‌دهی غیرفعال است', 403);
   const appt = db.prepare('SELECT * FROM appointments WHERE id=? AND deleted_at IS NULL').get(appointmentId);
   if (!appt) throw new BookingError('نوبت یافت نشد', 404);
   if (!canTransition(appt.status, to)) throw new BookingError(`انتقال وضعیت از «${appt.status}» به «${to}» مجاز نیست`);
   if (internal) {
-    const sets0 = ['status=?', 'cancelled_by=?', 'cancelled_at=?', 'cancel_reason=?'];
-    db.prepare(`UPDATE appointments SET ${sets0.join(',')} WHERE id=?`).run(to, actor?.id ?? null, new Date().toISOString(), reason || '', appt.id);
-    audit(db, { actor, action: `appointment.${to}`, entityType: 'appointment', entityId: appt.id, before: { status: appt.status }, after: { status: to, reason, internal: true }, ip, importance: 'medium' });
-    return db.prepare('SELECT * FROM appointments WHERE id=?').get(appt.id);
+    const before = { status: appt.status };
+    const sets = ['status=?'], vals = [to];
+    const at = new Date().toISOString();
+    if (to === 'confirmed') { sets.push('confirmed_by=?', 'confirmed_at=?'); vals.push(actor?.id ?? null, at); }
+    if (to === 'cancelled') { sets.push('cancelled_by=?', 'cancelled_at=?', 'cancel_reason=?'); vals.push(actor?.id ?? null, at, reason || ''); }
+    vals.push(appt.id);
+    db.prepare(`UPDATE appointments SET ${sets.join(',')} WHERE id=?`).run(...vals);
+    const afterRow = db.prepare('SELECT * FROM appointments WHERE id=?').get(appt.id);
+    audit(db, { actor, action: `appointment.${to}`, entityType: 'appointment', entityId: appt.id, before, after: { status: to, reason, internal: true }, ip, importance: 'medium' });
+    const statusFa = { confirmed: 'تأیید شد', cancelled: 'لغو شد', done: 'انجام شد', no_show: 'عدم حضور ثبت شد' }[to];
+    if (appt.customer_id !== actor?.id) notify(db, appt.customer_id, 'وضعیت نوبت به‌روز شد', `نوبت شما ${statusFa}`);
+    emitEvent(db, `appointment.${to}`, { appointmentId: appt.id }, { actor, ip }).catch(() => {});
+    return afterRow;
   }
 
   // قواعد بازیگر
@@ -192,11 +209,16 @@ export function transitionAppointment(db, settings, { actor, appointmentId, to, 
   const statusFa = { confirmed: 'تأیید شد', cancelled: 'لغو شد', done: 'انجام شد', no_show: 'عدم حضور ثبت شد' }[to];
   if (appt.customer_id !== actor.id) notify(db, appt.customer_id, 'وضعیت نوبت به‌روز شد', `نوبت شما ${statusFa}`);
   if (appt.doctor_id !== actor.id && actor.role === 'customer') notify(db, appt.doctor_id, 'وضعیت نوبت به‌روز شد', `نوبت ${statusFa}`);
+  // اجرای ورک‌فلوهای رویداد تغییر وضعیت نوبت
+  emitEvent(db, `appointment.${to}`, { appointmentId: appt.id }, { actor, ip }).catch(() => {});
   return afterRow;
 }
 
 // سری واکسن: تولید رخدادها (پیش‌فرض ۶ رخداد) با رد کردن تداخل/تعطیلی به‌عنوان استثنا
-export function createVaccineSeries(db, settings, { actor, doctorId, customerId, animalId, vaccineTypeId, intervalType, intervalDays, firstStartsAtISO, count = 6, reason = '' }) {
+export function createVaccineSeries(db, settings, { actor, doctorId, customerId, animalId, vaccineTypeId, intervalType, intervalDays, firstStartsAtISO, count = 6, reason = '', ip = '' }) {
+  if (!isCapabilityEnabled(db, 'vaccine_series')) throw new BookingError('ماژول سری واکسن غیرفعال است', 403);
+  if (!isCapabilityEnabled(db, 'appointments')) throw new BookingError('ماژول نوبت‌دهی غیرفعال است', 403);
+  if (actor?.role === 'customer' && !isCapabilityEnabled(db, 'online_booking')) throw new BookingError('رزرو آنلاین مشتری غیرفعال است', 403);
   const first = new Date(firstStartsAtISO);
   if (isNaN(first)) throw new BookingError('زمان اولین نوبت سری نامعتبر است');
   const seriesInfo = db.prepare(`INSERT INTO appointment_series(animal_id,doctor_id,customer_id,vaccine_type_id,interval_type,interval_days,created_by)
@@ -227,7 +249,7 @@ export function createVaccineSeries(db, settings, { actor, doctorId, customerId,
     }
     const slotAt = fromTehranDateTime(curGregDate, timeStr);
     try {
-      const appt = createAppointment(db, settings, { actor, doctorId, customerId, animalId, startsAtISO: slotAt.toISOString(), reason: reason || 'واکسن دوره‌ای', seriesId, vaccineTypeId, bypassLimits: true });
+      const appt = createAppointment(db, settings, { actor, doctorId, customerId, animalId, startsAtISO: slotAt.toISOString(), reason: reason || 'واکسن دوره‌ای', seriesId, vaccineTypeId, bypassLimits: true, ip });
       created.push(appt);
     } catch (e) {
       skipped.push({ date: curGregDate, message: e.message });
@@ -238,6 +260,8 @@ export function createVaccineSeries(db, settings, { actor, doctorId, customerId,
 }
 
 export function cancelSeries(db, settings, { actor, seriesId, ip = '' }) {
+  if (!isCapabilityEnabled(db, 'vaccine_series')) throw new BookingError('ماژول سری واکسن غیرفعال است', 403);
+  if (!isCapabilityEnabled(db, 'appointments')) throw new BookingError('ماژول نوبت‌دهی غیرفعال است', 403);
   const series = db.prepare('SELECT * FROM appointment_series WHERE id=?').get(seriesId);
   if (!series) throw new BookingError('سری یافت نشد', 404);
   db.prepare("UPDATE appointment_series SET status='cancelled' WHERE id=?").run(seriesId);

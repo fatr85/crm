@@ -105,7 +105,8 @@ export function validateUpload(file, { maxBytes = 4 * 1024 * 1024 } = {}) {
 
 // مجوزها (permission-based، سمت سرور)
 export const PERMISSIONS = {
-  admin: ['*'],
+  // مدیریت اتوماتیک‌سازی و قابلیت‌ها فقط برای مدیر؛ بررسی در هندلر با hasPerm انجام می‌شود.
+  admin: ['*', 'automation.manage', 'capabilities.manage'],
   doctor: [
     'doctor.dashboard', 'doctor.calendar', 'doctor.schedule.edit', 'doctor.profile.edit',
     'appointments.view.own', 'appointments.create', 'appointments.confirm', 'appointments.complete',

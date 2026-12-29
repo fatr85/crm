@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { zipStore, encryptText, decryptText, encryptBuffer } from './util.js';
 import { getSettings } from './db.js';
 import { audit } from './audit.js';
+import { isCapabilityEnabled } from './capabilities.js';
 
 export const TELEGRAM_MAX_BYTES = 50 * 1024 * 1024;
 export const SAFE_CHUNK_BYTES = 45 * 1024 * 1024; // حاشیه امن زیر سقف تلگرام
@@ -21,6 +22,7 @@ export function uploadsDir(dbPath) {
 }
 
 export function createBackup(db, dbPath, { actor = null, encrypt = false } = {}) {
+  if (!isCapabilityEnabled(db, 'backup')) throw new Error('ماژول بکاپ غیرفعال است');
   const startedAt = new Date().toISOString();
   const logInfo = db.prepare(`INSERT INTO backup_logs(started_at,status,created_by) VALUES(?,?,?)`)
     .run(startedAt, 'running', actor?.id ?? null);

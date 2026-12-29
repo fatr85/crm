@@ -3,12 +3,17 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { layout, flashHtml, csrfField } from './ui.js';
 import * as V from './views.js';
+import * as IV from './install-view.js';
+import * as AV from './automation-view.js';
+import * as TV from './todos-view.js';
+import * as A from './automation.js';
+import * as I from './install.js';
+import { listCapabilities, isCapabilityEnabled, setCapability } from './capabilities.js';
 import { esc, isEmail, normalizePhone, isMobile, encryptText, intIn, nowIso } from './util.js';
-import { getSettings, setSetting, isInstalled, writeInstallLock } from './db.js';
+import { getSettings, setSetting, isInstalled } from './db.js';
 import { hashPassword, verifyPassword, createSession, getSessionUser, destroySession, destroyAllSessions, csrfTokenFor, verifyCsrf, parseMultipart, validateUpload, hasPerm, canAccessCustomer, canAccessAnimal } from './security.js';
 import { audit, notify } from './audit.js';
-import { seedDemo } from './seed.js';
-import { tehranParts, tehranDateStr, fmtJalali, digits, setDigitsMode, toFa, parseJalaliInput, jalaliInputValue, weekStartTehran, addDays, WEEKDAY_NAMES_FA } from './time.js';
+import { tehranParts, tehranDateStr, fmtJalali, digits, setDigitsMode, toFa, parseJalaliInput, jalaliInputValue, fromTehranDateTime, weekStartTehran, addDays, WEEKDAY_NAMES_FA } from './time.js';
 import { gregorianToJalali, jalaliToGregorian, jalaliMonthStart, jalaliMonthLength, JALALI_MONTH_NAMES } from './jalali.js';
 import * as B from './booking.js';
 import * as BK from './backup.js';
@@ -24,7 +29,12 @@ export function createApp({ db, dbPath }) {
   fs.mkdirSync(uploadsDir, { recursive: true });
   fs.mkdirSync(backupsDir, { recursive: true });
 
-  function settings() { const s = getSettings(db); setDigitsMode(s.digits_mode); return s; }
+  function settings() {
+    const s = getSettings(db);
+    if (!isCapabilityEnabled(db, 'white_label')) Object.assign(s, { app_name: 'سامانه مدیریت کلینیک دامپزشکی', primary_color: '#0f766e', logo_path: '', footer_text: '' });
+    setDigitsMode(s.digits_mode);
+    return s;
+  }
   function todayTehran() { return tehranDateStr(new Date()); }
   function speciesList() { return db.prepare('SELECT * FROM species WHERE is_active=1 ORDER BY name').all(); }
   function breedsList() { return db.prepare('SELECT * FROM breeds WHERE is_active=1 ORDER BY name').all(); }
@@ -88,7 +98,8 @@ export function createApp({ db, dbPath }) {
       const pre = cookies.vc_pre || '';
       if (!pre) return false;
       const expected = crypto.createHmac('sha256', process.env.APP_KEY || 'dev-only').update('pre:' + pre).digest('hex').slice(0, 48);
-      return form._csrf && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(String(form._csrf).padEnd(expected.length))) && String(form._csrf).length === expected.length;
+      const provided = String(form._csrf || '');
+      return provided.length === expected.length && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(provided));
     };
     const setPreCookie = () => {
       const pre = crypto.randomBytes(16).toString('hex');
@@ -101,6 +112,7 @@ export function createApp({ db, dbPath }) {
       // ---------- مسیرهای عمومی ----------
       if (pathname === '/health') return json(200, { status: 'ok', installed: isInstalled(db) });
       if (pathname === '/brand/logo') {
+        if (!isCapabilityEnabled(db, 'white_label')) return send(404, 'یافت نشد');
         const cur = getSettings(db);
         if (cur.logo_path) {
           const fp = path.join(uploadsDir, path.basename(cur.logo_path));
@@ -113,31 +125,84 @@ export function createApp({ db, dbPath }) {
       if (!installed && pathname !== '/install') return redirect('/install');
       if (pathname === '/install') {
         if (installed) return redirect(user ? ROLE_HOME[user.role] : '/login');
-        const { cookie, tok } = setPreCookie();
-        if (req.method === 'GET') {
-          const body = V.installPage({ settings: s }).replace('<form method="post" action="/install">', `<form method="post" action="/install"><input type="hidden" name="_csrf" value="${tok}">`);
-          res.setHeader('Set-Cookie', cookie);
-          return send(200, body);
-        }
-        if (req.method === 'POST') {
-          if (!preCsrfOk()) return send(403, 'توکن امنیتی فرم نامعتبر یا منقضی است؛ صفحه را تازه کنید.');
+        const requestedStep = String(q.step || form.step || '').trim();
+        const validStep = I.INSTALL_STEPS.includes(requestedStep);
+        const preToken = (pre) => pre ? crypto.createHmac('sha256', process.env.APP_KEY || 'dev-only').update('pre:' + pre).digest('hex').slice(0, 48) : '';
+        const renderInstall = (status, error = '', stepName = requestedStep) => {
+          let csrf = preToken(cookies.vc_pre || '');
+          if (req.method === 'GET') {
+            const pre = setPreCookie();
+            res.setHeader('Set-Cookie', pre.cookie);
+            csrf = pre.tok;
+          }
+          const draft = I.getInstallDraft(db);
+          const capabilities = listCapabilities(db).map(c => ({ ...c, enabled: c.is_core ? true : (draft.capabilities?.[c.key] ?? !!c.enabled) }));
+          const viewStep = stepName === 'legacy' ? 'legacy' : (I.INSTALL_STEPS.includes(stepName) ? stepName : 'environment');
+          return send(status, IV.installPage({
+            settings: s, error, step: viewStep,
+            draft, checks: I.environmentChecks(db, dbPath), capabilities, csrf,
+          }));
+        };
+        if (req.method === 'GET') return renderInstall(200, '', validStep ? requestedStep : 'environment');
+        if (req.method !== 'POST') return send(405, 'روش درخواست مجاز نیست');
+        if (!preCsrfOk()) return send(403, 'توکن امنیتی فرم نامعتبر یا منقضی است؛ صفحه را تازه کنید.');
+
+        if (requestedStep && !validStep) return renderInstall(400, 'مرحله نصب معتبر نیست.', 'environment');
+        // قرارداد قدیمی: POST مستقیم با اطلاعات کلینیک و مدیر، نصب را کامل می‌کند.
+        if (!requestedStep) {
           const clinicName = String(form.clinic_name || '').trim().slice(0, 120);
           const adminName = String(form.admin_name || '').trim().slice(0, 100);
           const adminEmail = String(form.admin_email || '').trim().toLowerCase();
           const pw = String(form.admin_password || ''), pw2 = String(form.admin_password2 || '');
-          if (!clinicName || !adminName || !isEmail(adminEmail)) return send(400, V.installPage({ settings: s, error: 'نام کلینیک، نام مدیر و ایمیل معتبر لازم است.' }));
-          if (pw.length < 8 || pw !== pw2) return send(400, V.installPage({ settings: s, error: 'رمز عبور حداقل ۸ حرف و تکرار آن باید یکسان باشد.' }));
-          if (form.seed_demo) seedDemo(db, { clinicName, adminEmail, adminName, adminPassword: pw });
-          else {
-            db.prepare('UPDATE clinics SET name=? WHERE id=1').run(clinicName);
-            setSetting(db, 'clinic_name', clinicName, null);
-            if (!db.prepare('SELECT id FROM users WHERE email=?').get(adminEmail))
-              db.prepare("INSERT INTO users(role,name,email,password_hash) VALUES('admin',?,?,?)").run(adminName, adminEmail, hashPassword(pw));
-            setSetting(db, 'installed', '1', null); writeInstallLock(db);
+          if (!clinicName || !adminName || !isEmail(adminEmail)) return renderInstall(400, 'نام کلینیک، نام مدیر و ایمیل معتبر لازم است.', 'legacy');
+          if (pw.length < 8 || pw !== pw2) return renderInstall(400, 'رمز عبور حداقل ۸ حرف و تکرار آن باید یکسان باشد.', 'legacy');
+          const draft = { ...I.getInstallDraft(db), clinic_name: clinicName, admin_name: adminName, admin_email: adminEmail, admin_password_hash: hashPassword(pw), seed_demo: !!form.seed_demo };
+          try {
+            const adminRow = I.completeInstall(db, draft, { ip });
+            audit(db, { actor: adminRow, action: 'install.complete', entityType: 'clinic', entityId: 1, ip, importance: 'high', after: { clinicName } });
+            return redirect('/login?ok=' + encodeURIComponent('نصب با موفقیت انجام شد. اکنون با حساب مدیر وارد شوید.'));
+          } catch (e) { return renderInstall(400, e.message || 'نصب انجام نشد.', 'legacy'); }
+        }
+
+        let draft = I.getInstallDraft(db);
+        if (requestedStep === 'environment') {
+          const checks = I.environmentChecks(db, dbPath);
+          if (checks.some(c => c.blocking && !c.ok)) return renderInstall(400, 'برخی پیش‌نیازهای محیط آماده نیستند.', 'environment');
+          return redirect('/install?step=clinic');
+        }
+        if (requestedStep === 'clinic') {
+          const clinicName = String(form.clinic_name || '').trim();
+          if (!clinicName) return renderInstall(400, 'نام کلینیک لازم است.', 'clinic');
+          draft = { ...draft, clinic_name: clinicName.slice(0, 120), clinic_phone: String(form.clinic_phone || '').trim().slice(0, 40), clinic_address: String(form.clinic_address || '').trim().slice(0, 300) };
+          I.saveInstallDraft(db, draft);
+          return redirect('/install?step=admin');
+        }
+        if (requestedStep === 'admin') {
+          const adminName = String(form.admin_name || '').trim();
+          const adminEmail = String(form.admin_email || '').trim().toLowerCase();
+          const pw = String(form.admin_password || ''), pw2 = String(form.admin_password2 || '');
+          if (!adminName || !isEmail(adminEmail)) return renderInstall(400, 'نام مدیر و ایمیل معتبر لازم است.', 'admin');
+          if (pw.length < 8 || pw !== pw2) return renderInstall(400, 'رمز عبور حداقل ۸ حرف و تکرار آن باید یکسان باشد.', 'admin');
+          draft = { ...draft, admin_name: adminName.slice(0, 100), admin_email: adminEmail, admin_password_hash: hashPassword(pw), seed_demo: form.seed_demo === '1' };
+          I.saveInstallDraft(db, draft);
+          return redirect('/install?step=capabilities');
+        }
+        if (requestedStep === 'capabilities') {
+          const capabilities = { ...(draft.capabilities || {}) };
+          for (const c of listCapabilities(db)) {
+            const key = `capability_${c.key}`;
+            if (!c.is_core && form[key] !== undefined) capabilities[c.key] = form[key] === '1' || form[key] === 'true';
           }
-          const adminRow = db.prepare('SELECT id FROM users WHERE email=?').get(adminEmail);
-          audit(db, { actor: adminRow, action: 'install.complete', entityType: 'clinic', entityId: 1, ip, importance: 'high', after: { clinicName } });
-          return redirect('/login?ok=' + encodeURIComponent('نصب با موفقیت انجام شد. اکنون با حساب مدیر وارد شوید.'));
+          I.saveInstallDraft(db, { ...draft, capabilities });
+          return redirect('/install?step=confirm');
+        }
+        if (requestedStep === 'confirm') {
+          if (!draft.clinic_name || !draft.admin_email || !draft.admin_password_hash) return redirect('/install?step=admin');
+          try {
+            const adminRow = I.completeInstall(db, draft, { ip });
+            audit(db, { actor: adminRow, action: 'install.complete', entityType: 'clinic', entityId: 1, ip, importance: 'high', after: { clinicName: draft.clinic_name } });
+            return redirect('/login?ok=' + encodeURIComponent('نصب با موفقیت انجام شد. اکنون با حساب مدیر وارد شوید.'));
+          } catch (e) { return renderInstall(400, e.message || 'نصب انجام نشد.', 'confirm'); }
         }
       }
 
@@ -200,6 +265,29 @@ export function createApp({ db, dbPath }) {
       }
       if (pathname === '/') return redirect(ROLE_HOME[user.role]);
 
+      // کارهای ایجادشده توسط ورک‌فلو؛ هر کاربر فقط کارهای خودش را می‌بیند،
+      // مدیر می‌تواند با ?all=1 همه کارها را مدیریت کند.
+      if (pathname === '/todos' || pathname === '/todos/') {
+        if (req.method !== 'GET') return send(405, 'روش درخواست مجاز نیست');
+        const showAll = user.role === 'admin' && q.all === '1';
+        const todos = showAll
+          ? db.prepare('SELECT t.*, u.name AS assignee_name FROM todos t JOIN users u ON u.id=t.user_id ORDER BY t.status, t.due_at, t.id DESC').all()
+          : db.prepare('SELECT t.*, u.name AS assignee_name FROM todos t JOIN users u ON u.id=t.user_id WHERE t.user_id=? ORDER BY t.status, t.due_at, t.id DESC').all(user.id);
+        return page(200, showAll ? 'همه کارها' : 'کارهای من', TV.todosPage({ csrf, todos, showAll, canViewAll: user.role === 'admin' }), '/todos');
+      }
+      const todoMatch = pathname.match(/^\/todos\/(\d+)\/(complete|reopen)$/);
+      if (todoMatch) {
+        if (req.method !== 'POST') return send(405, 'روش درخواست مجاز نیست');
+        const todoId = Number(todoMatch[1]);
+        const todo = db.prepare('SELECT * FROM todos WHERE id=?').get(todoId);
+        if (!todo) return errPage(404, 'کار یافت نشد', 'این کار وجود ندارد.');
+        if (todo.user_id !== user.id && user.role !== 'admin') return errPage(403, 'دسترسی غیرمجاز', 'شما مجاز به تغییر این کار نیستید.');
+        const done = todoMatch[2] === 'complete';
+        db.prepare('UPDATE todos SET status=?, completed_at=? WHERE id=?').run(done ? 'done' : 'open', done ? nowIso() : null, todoId);
+        audit(db, { actor: user, action: done ? 'todo.complete' : 'todo.reopen', entityType: 'todo', entityId: todoId, ip, after: { status: done ? 'done' : 'open' } });
+        return redirect('/todos?ok=' + encodeURIComponent(done ? 'کار تکمیل شد.' : 'کار به وضعیت باز برگشت.'));
+      }
+
       // عکس حیوان (کنترل‌شده با مجوز مالکیت/ارتباط)
       const photoMatch = pathname.match(/^\/animals\/(\d+)\/photo$/);
       if (photoMatch && req.method === 'GET') {
@@ -261,6 +349,7 @@ export function createApp({ db, dbPath }) {
             String(form.color || '').slice(0, 60), String(form.microchip || '').slice(0, 40), String(form.allergies || '').slice(0, 200), String(form.notes || '').slice(0, 1000), photoPath, user.id);
         const id = Number(info.lastInsertRowid);
         audit(db, { actor: user, action: 'animal.create', entityType: 'animal', entityId: id, ip, after: { name, customerId } });
+        A.emitEvent(db, 'animal.created', { animalId: id, customerId }, { actor: user, ip }).catch(() => {});
         return id;
       }
       function handleAnimalUpdate(animal) {
@@ -289,6 +378,8 @@ export function createApp({ db, dbPath }) {
 
       // ================= مشتری: پنل مشتری =================
       if (user.role === 'customer') {
+        if ((pathname.startsWith('/customer/book') || pathname.startsWith('/customer/appointments')) && (!isCapabilityEnabled(db, 'appointments') || (pathname.startsWith('/customer/book') && !isCapabilityEnabled(db, 'online_booking')))) return errPage(404, 'ماژول غیرفعال است', 'این بخش به‌دلیل تنظیمات قابلیت غیرفعال شده است.');
+        if (pathname.startsWith('/customer/notifications') && !isCapabilityEnabled(db, 'notifications')) return errPage(404, 'ماژول غیرفعال است', 'اعلان‌های درون‌سامانه‌ای غیرفعال هستند.');
         const custAnimals = () => animalEnriched('WHERE an.customer_id=? AND an.deleted_at IS NULL ORDER BY an.is_visited, an.id DESC', user.id);
         if (pathname === '/customer' || pathname === '/customer/') {
           const upcoming = apptsEnriched(`WHERE a.customer_id=? AND a.status IN ('pending','confirmed') AND a.starts_at >= ? ORDER BY a.starts_at ASC LIMIT 20`, user.id, new Date().toISOString());
@@ -337,7 +428,7 @@ export function createApp({ db, dbPath }) {
           const records = db.prepare(`SELECT mr.*, u.name AS doctor_name FROM medical_records mr JOIN users u ON u.id=mr.doctor_id WHERE mr.animal_id=? AND mr.deleted_at IS NULL ORDER BY mr.visit_at DESC`).all(a.id);
           const ins = db.prepare('SELECT * FROM insurances WHERE animal_id=? ORDER BY expires_on DESC').all(a.id);
           const appts = apptsEnriched('WHERE a.animal_id=? AND a.deleted_at IS NULL ORDER BY a.starts_at DESC LIMIT 20', a.id);
-          const body = `${V.animalDetail({ animal: a, insurances: ins, records, appointments: appts, csrf, canEditMedical: false })}
+          const body = `${V.animalDetail({ animal: a, insurances: ins, records, appointments: appts, csrf, canEditMedical: false, medicalEnabled: isCapabilityEnabled(db, 'medical_records') })}
             <div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="btn secondary" data-open-modal="edit-animal-${a.id}">ویرایش مشخصات</button>
             <form method="post" action="/customer/animals/${a.id}/delete" onsubmit="return confirm('این حیوان حذف شود؟ سوابق پزشکی آن در کلینیک می‌ماند.')">${csrfField(csrf)}<button class="btn danger" type="submit">حذف حیوان</button></form>
@@ -377,6 +468,8 @@ export function createApp({ db, dbPath }) {
 
       // ================= پزشک =================
       if (user.role === 'doctor') {
+        if (/^\/doctor\/(calendar|week|day|appointments|book)(?:\/|$)/.test(pathname) && !isCapabilityEnabled(db, 'appointments')) return errPage(404, 'ماژول غیرفعال است', 'ماژول نوبت‌دهی غیرفعال است.');
+        if (pathname.endsWith('/medical') && !isCapabilityEnabled(db, 'medical_records')) return errPage(404, 'ماژول غیرفعال است', 'ثبت پرونده پزشکی غیرفعال است.');
         if (pathname === '/doctor' || pathname === '/doctor/') {
           const today = todayTehran();
           const rows = apptsEnriched('WHERE a.doctor_id=? AND a.deleted_at IS NULL ORDER BY a.starts_at ASC', user.id);
@@ -434,13 +527,15 @@ export function createApp({ db, dbPath }) {
             db.prepare(`UPDATE animals SET is_visited=1, last_visit_at=?, updated_at=? WHERE id=?`).run(visitAt.toISOString(), nowIso(), a.id);
             audit(db, { actor: user, action: 'medical.create', entityType: 'medical_record', entityId: recId, ip, importance: 'medium', after: { animalId: a.id, title, firstVisit: !wasVisited } });
             notify(db, a.customer_id, 'ویزیت جدید ثبت شد', `برای «${a.name}» ویزیت جدید توسط دکتر ${user.name} ثبت شد${wasVisited ? '' : ' و وضعیت حیوان به ویزیت‌شده تغییر کرد'}.`);
+            A.emitEvent(db, 'medical.created', { medicalId: recId, animalId: a.id, doctorId: user.id, firstVisit: !wasVisited }, { actor: user, ip }).catch(() => {});
+            if (!wasVisited) A.emitEvent(db, 'animal.visited', { animalId: a.id, customerId: a.customer_id, doctorId: user.id, firstVisit: true }, { actor: user, ip }).catch(() => {});
             return redirect(`/doctor/animals/${a.id}?ok=` + encodeURIComponent('ویزیت در پرونده ثبت شد.'));
           }
           const records = db.prepare(`SELECT mr.*, u.name AS doctor_name FROM medical_records mr JOIN users u ON u.id=mr.doctor_id WHERE mr.animal_id=? AND mr.deleted_at IS NULL ORDER BY mr.visit_at DESC`).all(a.id);
           const ins = db.prepare('SELECT * FROM insurances WHERE animal_id=? ORDER BY expires_on DESC').all(a.id);
           const appts = apptsEnriched('WHERE a.animal_id=? AND a.deleted_at IS NULL ORDER BY a.starts_at DESC LIMIT 20', a.id);
-          const body = `${V.animalDetail({ animal: a, insurances: ins, records, appointments: appts, csrf, canEditMedical: true })}
-            ${V.medicalRecordForm({ csrf, animalId: a.id, catalog: db.prepare('SELECT * FROM diagnosis_catalog ORDER BY title').all() })}`;
+          const body = `${V.animalDetail({ animal: a, insurances: ins, records, appointments: appts, csrf, canEditMedical: true, medicalEnabled: isCapabilityEnabled(db, 'medical_records') })}
+            ${isCapabilityEnabled(db, 'medical_records') ? V.medicalRecordForm({ csrf, animalId: a.id, catalog: db.prepare('SELECT * FROM diagnosis_catalog ORDER BY title').all() }) : ''}`;
           return page(200, `پرونده ${a.name}`, body, '/doctor/patients');
         }
         if (pathname === '/doctor/schedule') {
@@ -475,6 +570,84 @@ export function createApp({ db, dbPath }) {
       // ================= مدیر و پذیرش =================
       if (user.role === 'admin' || user.role === 'receptionist') {
         const isAdmin = user.role === 'admin';
+        if (/^\/admin\/(calendar|week|day|book|appointments)(?:\/|$)/.test(pathname) && !isCapabilityEnabled(db, 'appointments')) return errPage(404, 'ماژول غیرفعال است', 'ماژول نوبت‌دهی غیرفعال است.');
+        if (pathname.startsWith('/series/') && !isCapabilityEnabled(db, 'vaccine_series')) return errPage(404, 'ماژول غیرفعال است', 'سری واکسن غیرفعال است.');
+
+        // قابلیت‌ها و اتوماتیک‌سازی فقط با permission سمت سرور قابل مدیریت‌اند.
+        if (pathname === '/admin/capabilities') {
+          if (!hasPerm(user, 'capabilities.manage')) return errPage(403, 'دسترسی غیرمجاز', 'مدیریت قابلیت‌ها فقط برای مدیر کلینیک است.');
+          if (req.method === 'POST') {
+            let changed = 0;
+            for (const c of listCapabilities(db)) {
+              const key = `capability_${c.key}`;
+              if (!c.is_core && form[key] !== undefined) {
+                if (setCapability(db, c.key, form[key] === '1' || form[key] === 'true', user)) changed++;
+              }
+            }
+            audit(db, { actor: user, action: 'capabilities.update', entityType: 'capabilities', ip, importance: 'high', after: { changed } });
+            return redirect('/admin/capabilities?ok=' + encodeURIComponent('قابلیت‌ها ذخیره شد.'));
+          }
+          if (req.method !== 'GET') return send(405, 'روش درخواست مجاز نیست');
+          return page(200, 'قابلیت‌های سامانه', AV.capabilitiesPage({ csrf, capabilities: listCapabilities(db) }), '/admin/capabilities');
+        }
+
+        if (pathname === '/admin/automation' || pathname === '/admin/automation/') {
+          if (!hasPerm(user, 'automation.manage')) return errPage(403, 'دسترسی غیرمجاز', 'مدیریت ورک‌فلو فقط برای مدیر کلینیک است.');
+          if (req.method !== 'GET') return send(405, 'روش درخواست مجاز نیست');
+          return page(200, 'ورک‌فلو و اتوماتیک‌سازی', AV.automationPage({ csrf, workflows: A.listWorkflows(db), runs: A.listRuns(db, null, 100), events: A.TRIGGER_EVENTS, actionTypes: A.ACTION_TYPES }), '/admin/automation');
+        }
+        if (pathname === '/admin/automation/new') {
+          if (!hasPerm(user, 'automation.manage')) return errPage(403, 'دسترسی غیرمجاز', 'مدیریت ورک‌فلو فقط برای مدیر کلینیک است.');
+          if (req.method === 'GET') return page(200, 'ورک‌فلو جدید', AV.workflowFormPage({ csrf, events: A.TRIGGER_EVENTS, actionTypes: A.ACTION_TYPES }), '/admin/automation');
+          if (req.method !== 'POST') return send(405, 'روش درخواست مجاز نیست');
+          const parsed = readWorkflowForm();
+          if (parsed.error) return page(400, 'ورک‌فلو جدید', AV.workflowFormPage({ csrf, workflow: parsed.draft, events: A.TRIGGER_EVENTS, actionTypes: A.ACTION_TYPES, error: parsed.error }), '/admin/automation');
+          try {
+            const id = A.createWorkflow(db, { ...parsed.data, createdBy: user.id });
+            audit(db, { actor: user, action: 'workflow.create', entityType: 'workflow', entityId: id, ip, importance: 'medium', after: { name: parsed.data.name, triggerEvent: parsed.data.triggerEvent } });
+            return redirect('/admin/automation?ok=' + encodeURIComponent('ورک‌فلو ساخته شد.'));
+          } catch (e) { return page(400, 'ورک‌فلو جدید', AV.workflowFormPage({ csrf, workflow: parsed.draft, events: A.TRIGGER_EVENTS, actionTypes: A.ACTION_TYPES, error: e.message }), '/admin/automation'); }
+        }
+        const autoMatch = pathname.match(/^\/admin\/automation\/(\d+)(?:\/(edit|toggle|delete|test))?$/);
+        if (autoMatch) {
+          if (!hasPerm(user, 'automation.manage')) return errPage(403, 'دسترسی غیرمجاز', 'مدیریت ورک‌فلو فقط برای مدیر کلینیک است.');
+          const id = Number(autoMatch[1]), operation = autoMatch[2] || 'edit';
+          const wf = A.getWorkflow(db, id);
+          if (!wf) return errPage(404, 'ورک‌فلو یافت نشد', 'این ورک‌فلو وجود ندارد.');
+          if (operation === 'toggle' && req.method === 'POST') {
+            A.toggleWorkflow(db, id);
+            audit(db, { actor: user, action: 'workflow.toggle', entityType: 'workflow', entityId: id, ip, after: { active: !wf.is_active } });
+            return redirect('/admin/automation?ok=' + encodeURIComponent('وضعیت ورک‌فلو تغییر کرد.'));
+          }
+          if (operation === 'delete' && req.method === 'POST') {
+            A.deleteWorkflow(db, id);
+            audit(db, { actor: user, action: 'workflow.delete', entityType: 'workflow', entityId: id, ip, importance: 'medium', after: { name: wf.name } });
+            return redirect('/admin/automation?ok=' + encodeURIComponent('ورک‌فلو حذف شد؛ سابقه اجرا باقی ماند.'));
+          }
+          if (operation === 'test' && req.method === 'POST') {
+            const entityId = A.sampleEntityId(db, wf.trigger_event);
+            if (!entityId) return redirect('/admin/automation?err=' + encodeURIComponent('برای آزمایش، داده متناسب با رویداد وجود ندارد.'));
+            const payload = wf.trigger_event.startsWith('appointment.') ? { appointmentId: entityId } : wf.trigger_event.startsWith('animal.') ? { animalId: entityId } : wf.trigger_event === 'customer.created' ? { customerId: entityId } : { medicalId: entityId };
+            let result;
+            try { result = await A.runWorkflow(db, wf, wf.trigger_event, payload, { actor: user, ip }); }
+            catch (e) { return redirect('/admin/automation?err=' + encodeURIComponent('اجرای آزمایشی ناموفق بود: ' + e.message)); }
+            const failed = result.status === 'partial' || result.status === 'error';
+            const message = result.skipped ? 'شرط‌های ورک‌فلو برقرار نبودند؛ هیچ اکشنی اجرا نشد.' : failed ? 'ورک‌فلو اجرا شد ولی برخی اکشن‌ها خطا داشتند.' : 'ورک‌فلو انتخاب‌شده روی داده نمونه اجرا شد.';
+            return redirect(`/admin/automation?${failed || result.skipped ? 'err' : 'ok'}=` + encodeURIComponent(message));
+          }
+          if (operation === 'edit') {
+            if (req.method === 'GET') return page(200, 'ویرایش ورک‌فلو', AV.workflowFormPage({ csrf, workflow: wf, events: A.TRIGGER_EVENTS, actionTypes: A.ACTION_TYPES }), '/admin/automation');
+            if (req.method !== 'POST') return send(405, 'روش درخواست مجاز نیست');
+            const parsed = readWorkflowForm();
+            if (parsed.error) return page(400, 'ویرایش ورک‌فلو', AV.workflowFormPage({ csrf, workflow: { ...parsed.draft, id, is_active: wf.is_active }, events: A.TRIGGER_EVENTS, actionTypes: A.ACTION_TYPES, error: parsed.error }), '/admin/automation');
+            try {
+              A.updateWorkflow(db, id, { ...parsed.data, isActive: form.is_active === '1' });
+              audit(db, { actor: user, action: 'workflow.update', entityType: 'workflow', entityId: id, ip, after: { name: parsed.data.name } });
+              return redirect('/admin/automation?ok=' + encodeURIComponent('ورک‌فلو به‌روز شد.'));
+            } catch (e) { return page(400, 'ویرایش ورک‌فلو', AV.workflowFormPage({ csrf, workflow: { ...parsed.draft, id, is_active: wf.is_active }, events: A.TRIGGER_EVENTS, actionTypes: A.ACTION_TYPES, error: e.message }), '/admin/automation'); }
+          }
+        }
+
         if (pathname === '/admin' || pathname === '/admin/') {
           if (!isAdmin) return redirect('/admin/customers');
           const today = todayTehran();
@@ -521,6 +694,7 @@ export function createApp({ db, dbPath }) {
           db.prepare('INSERT OR IGNORE INTO customer_profiles(user_id,national_code,address,notes) VALUES(?,?,?,?)').run(cid, v.national_code, v.address, v.notes);
           if (v.daily_limit !== null || v.weekly_limit !== null) db.prepare('INSERT INTO booking_limits(user_id,daily_limit,weekly_limit) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET daily_limit=excluded.daily_limit, weekly_limit=excluded.weekly_limit').run(cid, v.daily_limit, v.weekly_limit);
           audit(db, { actor: user, action: 'customer.create', entityType: 'user', entityId: cid, ip, after: { name: v.name, email: v.email } });
+          A.emitEvent(db, 'customer.created', { customerId: cid }, { actor: user, ip }).catch(() => {});
           return redirect(`/admin/customers/${cid}?ok=` + encodeURIComponent(`مشتری ثبت شد. رمز ورود موقت: ${v.generatedPassword || ''}`));
         }
         const adminCust = pathname.match(/^\/admin\/customers\/(\d+)(?:\/(edit|animals\/new|delete))?$/);
@@ -651,7 +825,7 @@ export function createApp({ db, dbPath }) {
           const records = db.prepare(`SELECT mr.*, u.name AS doctor_name FROM medical_records mr JOIN users u ON u.id=mr.doctor_id WHERE mr.animal_id=? AND mr.deleted_at IS NULL ORDER BY mr.visit_at DESC`).all(a.id);
           const ins = db.prepare('SELECT * FROM insurances WHERE animal_id=? ORDER BY expires_on DESC').all(a.id);
           const appts = apptsEnriched('WHERE a.animal_id=? AND a.deleted_at IS NULL ORDER BY a.starts_at DESC LIMIT 30', a.id);
-          const body = `${V.animalDetail({ animal: a, insurances: ins, records, appointments: appts, csrf, canEditMedical: isAdmin })}
+          const body = `${V.animalDetail({ animal: a, insurances: ins, records, appointments: appts, csrf, canEditMedical: isAdmin, medicalEnabled: isCapabilityEnabled(db, 'medical_records') })}
           <div class="card"><h2 class="section">اقدام‌ها</h2><div style="display:flex;gap:8px;flex-wrap:wrap">
           <button type="button" class="btn secondary" data-open-modal="edit-animal-admin">ویرایش مشخصات و تصویر</button>
           <form method="post" action="/admin/animals/${a.id}/delete" onsubmit="return confirm('حذف نرم شود؟')">${csrfField(csrf)}<button class="btn danger" type="submit">حذف حیوان</button></form></div></div>
@@ -680,6 +854,7 @@ export function createApp({ db, dbPath }) {
         // گزارش‌ها (فقط مدیر)
         if (pathname === '/admin/reports') {
           if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', 'گزارش‌ها فقط برای مدیر کلینیک است.');
+          if (!isCapabilityEnabled(db, 'reports')) return errPage(404, 'ماژول غیرفعال است', 'گزارش‌ها غیرفعال هستند.');
           const r = reportData(q);
           if (q.format === 'csv') return sendCsv('clinic-report.csv', [
             ['شناسه نوبت', 'تاریخ نوبت (شمسی)', 'ساعت', 'پزشک', 'مشتری', 'حیوان', 'گونه', 'وضعیت', 'علت'],
@@ -691,6 +866,7 @@ export function createApp({ db, dbPath }) {
         // مانیتورینگ (فقط مدیر)
         if (pathname === '/admin/monitoring') {
           if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', 'مانیتورینگ فقط برای مدیر کلینیک است.');
+          if (!isCapabilityEnabled(db, 'audit')) return errPage(404, 'ماژول غیرفعال است', 'نمایش مانیتورینگ غیرفعال است.');
           const m = monitoringData(q);
           if (q.format === 'csv') return sendCsv('audit-log.csv', [
             ['شناسه', 'زمان (شمسی)', 'کاربر', 'نقش', 'عملیات', 'موجودیت', 'شناسه موجودیت', 'IP', 'اهمیت', 'قبل', 'بعد'],
@@ -749,12 +925,14 @@ export function createApp({ db, dbPath }) {
         // بکاپ (فقط مدیر)
         if (pathname === '/admin/backups') {
           if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', 'بکاپ فقط برای مدیر کلینیک است.');
+          if (!isCapabilityEnabled(db, 'backup')) return errPage(404, 'ماژول غیرفعال است', 'بکاپ غیرفعال است.');
           const logs = db.prepare('SELECT * FROM backup_logs ORDER BY id DESC LIMIT 30').all();
           const files = fs.existsSync(backupsDir) ? fs.readdirSync(backupsDir).filter(f => f.startsWith('clinic-backup-')).map(f => ({ name: f, size: fs.statSync(path.join(backupsDir, f)).size })).sort((a, b) => b.name.localeCompare(a.name)) : [];
           return page(200, 'بکاپ', V.backupsPage({ csrf, logs, files }), '/admin/backups');
         }
         if (pathname === '/admin/backups/create' && req.method === 'POST') {
           if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', '');
+          if (!isCapabilityEnabled(db, 'backup')) return errPage(404, 'ماژول غیرفعال است', 'بکاپ غیرفعال است.');
           try {
             if (form.send) {
               const r = await BK.runScheduledBackup(db, dbPath, { actor: user });
@@ -767,6 +945,7 @@ export function createApp({ db, dbPath }) {
         }
         if (pathname === '/admin/backups/download' && req.method === 'GET') {
           if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', '');
+          if (!isCapabilityEnabled(db, 'backup')) return errPage(404, 'ماژول غیرفعال است', 'بکاپ غیرفعال است.');
           const name = path.basename(String(q.name || ''));
           if (!name.startsWith('clinic-backup-')) return send(400, 'نام فایل نامعتبر');
           const fp = path.join(backupsDir, name);
@@ -799,6 +978,71 @@ export function createApp({ db, dbPath }) {
       catch { throw new B.BookingError('این بازه شیفت قبلاً ثبت شده است.'); }
       audit(db, { actor: user, action: 'doctor.schedule.add', entityType: 'doctor', entityId: doctorId, ip, after: { wd, st, en } });
     }
+    function readWorkflowForm() {
+      const errors = [];
+      const conditions = [], actions = [];
+      const ops = new Set(['eq', 'neq', 'in', 'gt', 'lt', 'contains', 'truthy', 'falsy']);
+      for (let i = 1; i <= 3; i++) {
+        const fieldName = String(form[`condition_field_${i}`] || '').trim();
+        const op = String(form[`condition_op_${i}`] || 'eq');
+        const value = String(form[`condition_value_${i}`] || '');
+        if (!fieldName && !value) continue;
+        if (!/^[\w.]+$/.test(fieldName)) errors.push('میدان شرط معتبر نیست.');
+        if (!ops.has(op)) errors.push('عملگر شرط معتبر نیست.');
+        conditions.push({ field: fieldName, op, value });
+      }
+      const targets = new Set(['customer', 'doctor', 'admin', 'receptionist', 'creator', 'role:doctor']);
+      const statuses = new Set(['confirmed', 'cancelled', 'done', 'no_show']);
+      for (let i = 1; i <= 6; i++) {
+        const type = String(form[`action_type_${i}`] || '');
+        if (!type) continue;
+        if (!A.ACTION_TYPES.some(a => a.type === type)) { errors.push('نوع اکشن معتبر نیست.'); continue; }
+        const target = String(form[`action_target_${i}`] || 'customer');
+        const title = String(form[`action_title_${i}`] || '').trim();
+        const body = String(form[`action_body_${i}`] || '').trim();
+        const message = String(form[`action_message_${i}`] || '').trim() || body;
+        const config = {};
+        if (['notify', 'reminder', 'todo'].includes(type)) {
+          if (!targets.has(target)) errors.push('گیرنده اکشن معتبر نیست.');
+          if (!title) errors.push('عنوان اعلان/یادآوری/کار لازم است.');
+          Object.assign(config, { target, title, body });
+          if (type === 'todo') {
+            const dueInput = String(form[`action_due_at_${i}`] || '').trim();
+            config.due_at = '';
+            if (dueInput) {
+              const gregorian = parseJalaliInput(dueInput);
+              if (gregorian) config.due_at = fromTehranDateTime(gregorian, '12:00').toISOString();
+              else if (!isNaN(new Date(dueInput))) config.due_at = new Date(dueInput).toISOString(); // سازگاری با مقادیر ISO قدیمی
+              else errors.push('موعد کار معتبر نیست.');
+            }
+          }
+        } else if (type === 'audit') {
+          const importance = String(form[`action_importance_${i}`] || 'low');
+          if (!['low', 'medium', 'high'].includes(importance)) errors.push('اهمیت لاگ معتبر نیست.');
+          if (!message) errors.push('متن لاگ لازم است.');
+          Object.assign(config, { importance, message });
+        } else if (type === 'set_appointment_status') {
+          const status = String(form[`action_status_${i}`] || '');
+          if (!statuses.has(status)) errors.push('وضعیت نوبت معتبر نیست.');
+          config.status = status;
+        } else if (type === 'telegram') {
+          const messenger = String(form[`action_messenger_${i}`] || 'telegram');
+          if (!['telegram', 'bale'].includes(messenger)) errors.push('پیام‌رسان معتبر نیست.');
+          if (!message) errors.push('متن پیام تلگرام/بله لازم است.');
+          Object.assign(config, { messenger, chat_id: String(form[`action_chat_id_${i}`] || '').trim(), text: message });
+        }
+        actions.push({ action_type: type, config });
+      }
+      if (!actions.length) errors.push('حداقل یک اکشن برای ورک‌فلو انتخاب کنید.');
+      const name = String(form.name || '').trim();
+      const triggerEvent = String(form.trigger_event || '');
+      if (name.length < 2) errors.push('نام ورک‌فلو لازم است.');
+      if (!A.TRIGGER_EVENTS.some(e => e.event === triggerEvent)) errors.push('رویداد محرک معتبر نیست.');
+      const data = { name, description: String(form.description || '').trim(), triggerEvent, conditions, actions };
+      const draft = { name, description: data.description, trigger_event: triggerEvent, conditions, actions, is_active: form.is_active === '1' };
+      return { error: errors[0] || '', data, draft };
+    }
+
     function validateCustomerForm(f, isNew, excludeId = null) {
       const name = String(f.name || '').trim();
       const phone = normalizePhone(f.phone || '');
@@ -863,11 +1107,11 @@ export function createApp({ db, dbPath }) {
       try {
         if (form.is_series) {
           const count = intIn(form.series_count, 1, 24, 6);
-          const res = B.createVaccineSeries(db, s, { actor, doctorId, customerId: animal.customer_id, animalId, vaccineTypeId: form.vaccine_type_id ? Number(form.vaccine_type_id) : null, intervalType: ['monthly', 'yearly', 'custom'].includes(form.interval_type) ? form.interval_type : 'monthly', intervalDays: intIn(form.interval_days, 1, 730, 30), firstStartsAtISO: form.starts_at, count, reason: String(form.reason || 'واکسن دوره‌ای') });
+          const res = B.createVaccineSeries(db, s, { actor, doctorId, customerId: animal.customer_id, animalId, vaccineTypeId: form.vaccine_type_id ? Number(form.vaccine_type_id) : null, intervalType: ['monthly', 'yearly', 'custom'].includes(form.interval_type) ? form.interval_type : 'monthly', intervalDays: intIn(form.interval_days, 1, 730, 30), firstStartsAtISO: form.starts_at, count, reason: String(form.reason || 'واکسن دوره‌ای'), ip });
           const body = `${V.seriesResultPage(res)}<div class="card"><form method="post" action="/series/${res.seriesId}/cancel" onsubmit="return confirm('کل سری واکسن لغو شود؟')">${csrfField(csrf)}<button class="btn danger" type="submit">لغو کل سری واکسن (${digits(res.seriesId)})</button></form><p><a class="btn secondary" href="${bookingSuccessPath(actor)}">مشاهده نوبت‌ها</a></p></div>`;
           return page(200, 'نتیجه سری واکسن', body, baseAction);
         }
-        B.createAppointment(db, s, { actor, doctorId, customerId: animal.customer_id, animalId, startsAtISO: form.starts_at, reason: String(form.reason || ''), bypassLimits: actor.role !== 'customer' });
+        B.createAppointment(db, s, { actor, doctorId, customerId: animal.customer_id, animalId, startsAtISO: form.starts_at, reason: String(form.reason || ''), bypassLimits: actor.role !== 'customer', ip });
         return redirect(bookingSuccessPath(actor) + '?ok=' + encodeURIComponent('رزرو با موفقیت ثبت شد و در انتظار تأیید پزشک است.'));
       } catch (e) { return renderError(e.message); }
     }

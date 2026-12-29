@@ -11,7 +11,7 @@ export const DEMO_USERS = [
   { role: 'receptionist', name: 'نگار پذیرش', email: 'reception@clinic.local', password: 'reception123' },
 ];
 
-export function seedDemo(db, { clinicName, adminEmail, adminName, adminPassword } = {}) {
+export function seedDemo(db, { clinicName, adminEmail, adminName, adminPassword, adminPasswordHash, clinicPhone = '', clinicAddress = '', lock = true } = {}) {
   const mkUser = (u) => {
     const ex = db.prepare('SELECT id FROM users WHERE email=?').get(u.email);
     if (ex) return ex.id;
@@ -26,17 +26,19 @@ export function seedDemo(db, { clinicName, adminEmail, adminName, adminPassword 
   for (const u of DEMO_USERS) ids[u.email] = mkUser(u);
 
   // مدیر سفارشی نصب‌کننده (در صورت ارائه)
-  if (adminEmail && adminPassword) {
+  if (adminEmail && (adminPassword || adminPasswordHash)) {
     const ex = db.prepare('SELECT id FROM users WHERE email=?').get(adminEmail);
     if (!ex) {
       const info = db.prepare("INSERT INTO users(role,name,email,password_hash) VALUES('admin',?,?,?)")
-        .run(adminName || 'مدیر کلینیک', adminEmail, hashPassword(adminPassword));
+        .run(adminName || 'مدیر کلینیک', adminEmail, adminPasswordHash || hashPassword(adminPassword));
       ids[adminEmail] = Number(info.lastInsertRowid);
     }
   }
   if (clinicName) {
-    db.prepare('UPDATE clinics SET name=? WHERE id=1').run(clinicName);
+    db.prepare('UPDATE clinics SET name=?, phone=?, address=? WHERE id=1').run(clinicName, clinicPhone, clinicAddress);
     setSetting(db, 'clinic_name', clinicName, ids['admin@clinic.local'] || null);
+    setSetting(db, 'clinic_phone', clinicPhone, ids['admin@clinic.local'] || null);
+    setSetting(db, 'clinic_address', clinicAddress, ids['admin@clinic.local'] || null);
   }
 
   const speciesSeed = ['سگ', 'گربه', 'پرنده', 'خرگوش', 'همستر', 'اسب'];
@@ -102,6 +104,6 @@ export function seedDemo(db, { clinicName, adminEmail, adminName, adminPassword 
   }
 
   setSetting(db, 'installed', '1', ids['admin@clinic.local'] || null);
-  writeInstallLock(db);
+  if (lock) writeInstallLock(db);
   return ids;
 }

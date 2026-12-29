@@ -3,8 +3,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { seedCapabilities } from './capabilities.js';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
+const DB_PATHS = new WeakMap();
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT);
@@ -226,6 +228,68 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, is_read);
+
+-- قابلیت‌ها (Capabilities): کلید روشن/خاموش ماژول‌ها
+CREATE TABLE IF NOT EXISTS capabilities (
+  key TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  is_core INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+
+-- ورک‌فلو: رویداد → شرط → اکشن
+CREATE TABLE IF NOT EXISTS workflows (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  trigger_event TEXT NOT NULL,
+  conditions_json TEXT NOT NULL DEFAULT '[]',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER,
+  run_count INTEGER NOT NULL DEFAULT 0,
+  last_run_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_wf_event ON workflows(trigger_event, is_active);
+
+CREATE TABLE IF NOT EXISTS workflow_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  workflow_id INTEGER NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL DEFAULT 0,
+  action_type TEXT NOT NULL,
+  config_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_wf_actions ON workflow_actions(workflow_id, position);
+
+CREATE TABLE IF NOT EXISTS workflow_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  workflow_id INTEGER NOT NULL,
+  trigger_event TEXT NOT NULL,
+  entity_type TEXT DEFAULT '',
+  entity_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'success',
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  actions_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_wf_runs ON workflow_runs(workflow_id, started_at);
+
+-- کارهای ایجادشده توسط اکشن‌های ورک‌فلو
+CREATE TABLE IF NOT EXISTS todos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done')),
+  due_at TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_todos_user ON todos(user_id, status, due_at);
 `;
 
 export const DEFAULT_SETTINGS = {
@@ -247,11 +311,13 @@ export const DEFAULT_SETTINGS = {
 export function openDb(dbPath) {
   if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   const db = new DatabaseSync(dbPath);
+  DB_PATHS.set(db, dbPath);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;');
   db.exec(SCHEMA);
-  db.prepare("INSERT OR IGNORE INTO schema_meta(key,value) VALUES('version',?)").run(String(SCHEMA_VERSION));
+  db.prepare("INSERT INTO schema_meta(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION));
   const ins = db.prepare('INSERT OR IGNORE INTO settings(key,value,is_secret) VALUES(?,?,?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) ins.run(k, v, k === 'messenger_token_enc' ? 1 : 0);
+  seedCapabilities(db);
   return db;
 }
 
@@ -273,8 +339,11 @@ export function isInstalled(db) {
 }
 let _dbPath = null;
 export function setDbPathForLock(p) { _dbPath = p; }
-function dbPathLock() { return _dbPath && _dbPath !== ':memory:' ? path.join(path.dirname(path.resolve(_dbPath)), 'installed.lock') : null; }
+function dbPathLock(db) {
+  const dbPath = DB_PATHS.get(db) || _dbPath;
+  return dbPath && dbPath !== ':memory:' ? path.join(path.dirname(path.resolve(dbPath)), 'installed.lock') : null;
+}
 export function writeInstallLock(db) {
-  const lock = dbPathLock();
+  const lock = dbPathLock(db);
   if (lock) { fs.mkdirSync(path.dirname(lock), { recursive: true }); fs.writeFileSync(lock, new Date().toISOString()); }
 }

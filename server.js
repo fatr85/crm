@@ -8,6 +8,7 @@ import { createApp } from './src/app.js';
 import { seedDemo } from './src/seed.js';
 import * as BK from './src/backup.js';
 import { notify } from './src/audit.js';
+import { isCapabilityEnabled } from './src/capabilities.js';
 import { tehranParts, tehranDateStr, fmtJalali, addDays } from './src/time.js';
 
 const DB_PATH = process.env.DB_PATH || new URL('./data/clinic.db', import.meta.url).pathname;
@@ -21,7 +22,7 @@ function cronTick(db) {
   const today = tehranDateStr(new Date());
   // بکاپ روزانه: اگر زمان گذشته و امروز بکاپ موفق نداریم
   let backupResult = null;
-  if (s.backup_enabled === '1' && (s.backup_time || '02:00') <= hhmm) {
+  if (s.backup_enabled === '1' && isCapabilityEnabled(db, 'backup') && (s.backup_time || '02:00') <= hhmm) {
     const doneToday = db.prepare(`SELECT COUNT(*) c FROM backup_logs WHERE status='success' AND substr(datetime(started_at,'+210 minutes'),1,10)=?`).get(today).c;
     if (!doneToday) {
       return BK.runScheduledBackup(db, DB_PATH, { actor: null })
@@ -35,7 +36,7 @@ function cronTick(db) {
     WHERE a.deleted_at IS NULL AND a.status IN ('pending','confirmed') AND a.starts_at >= ? AND a.starts_at < ?`)
     .all(new Date().toISOString(), new Date(Date.now() + 24 * 3600 * 1000).toISOString());
   let reminders = 0;
-  for (const r of rows) {
+  if (isCapabilityEnabled(db, 'reminders') && isCapabilityEnabled(db, 'notifications')) for (const r of rows) {
     const marker = `یادآوری نوبت #${r.id}`;
     const exists = db.prepare(`SELECT 1 FROM notifications WHERE user_id=? AND title LIKE ? LIMIT 1`).get(r.customer_id, marker + '%');
     if (!exists) {
