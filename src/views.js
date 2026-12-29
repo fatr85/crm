@@ -468,7 +468,9 @@ export function myAuditPage({ logs }) {
 }
 
 // ---------- تنظیمات / بکاپ ----------
-export function settingsPage({ csrf, s, maskedToken, holidays = [], doctors = [], error = '' }) {
+const CRM_CURRENCIES = { IRT: 'تومان (IRT)', IRR: 'ریال (IRR)', USD: 'دلار (USD)', EUR: 'یورو (EUR)' };
+
+export function settingsPage({ csrf, s, maskedToken, holidays = [], doctors = [], pipelines = [], error = '' }) {
   const num = (name, v, attrs = '') => input(name, v ?? '', `type="number" ${attrs}`);
   return `${error ? `<div class="alert alert-err" role="alert">${esc(error)}</div>` : ''}
   <form method="post" action="/admin/settings" enctype="multipart/form-data">${csrfField(csrf)}
@@ -498,6 +500,15 @@ export function settingsPage({ csrf, s, maskedToken, holidays = [], doctors = []
     ${field('حداکثر تلاش ناموفق ورود', num('max_failed_logins', s.max_failed_logins))}
     ${field('مدت قفل حساب (دقیقه)', num('lockout_minutes', s.lockout_minutes))}
   </div></div>
+  <div class="card"><h2 class="section">📈 CRM و اتوماسیون</h2><div class="formgrid">
+    ${field('واحد پول', select('crm_currency', Object.entries(CRM_CURRENCIES).map(([k, v]) => ({ value: k, label: v })), s.crm_currency || 'IRT'))}
+    ${field('برچسب نمایشی پول', input('crm_currency_label', s.crm_currency_label || '', 'maxlength="20"'))}
+    ${field('قیف پیش‌فرض', select('crm_default_pipeline', [{ value: '', label: '— خودکار —' }, ...pipelines.map(p => ({ value: p.id, label: p.name }))], s.crm_default_pipeline || ''))}
+  </div>
+  <label style="font-weight:400;display:block;margin-top:8px"><input type="checkbox" name="crm_workflows_enabled" value="1" ${s.crm_workflows_enabled === '1' ? 'checked' : ''} style="width:auto"> موتور اتوماسیون فعال باشد (خاموش‌کردن، اجرای همه ورک‌فلوها را متوقف می‌کند)</label>
+  <label style="font-weight:400;display:block;margin-top:6px"><input type="checkbox" name="crm_auto_contact" value="1" ${s.crm_auto_contact === '1' ? 'checked' : ''} style="width:auto"> با ثبت هر مشتری کلینیک، مخاطب CRM به‌صورت خودکار ساخته و پیوند شود</label>
+  <p class="hint">مشتریان قدیمی را می‌توانید از صفحه «مخاطبین» با دکمه «وارد کردن مشتریان کلینیک» یک‌جا اضافه کنید.</p>
+  </div>
   <div class="card"><h2 class="section">🤖 بکاپ و پیام‌رسان</h2>
   <label style="font-weight:400"><input type="checkbox" name="backup_enabled" value="1" ${s.backup_enabled === '1' ? 'checked' : ''} style="width:auto"> بکاپ روزانه خودکار فعال باشد</label>
   <div class="formgrid" style="margin-top:10px">

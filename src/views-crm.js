@@ -1,6 +1,6 @@
 // نماهای لایه CRM، اتوماسیون و ویزارد نصب — RTL و فارسی، بدون وابستگی خارجی.
 import { esc } from './util.js';
-import { csrfField, emptyState, field, input, textarea, select, chartBars } from './ui.js';
+import { csrfField, emptyState, field, input, textarea, select, chartBars, runBadge } from './ui.js';
 import { fmtJalali, digits, jalaliInputValue } from './time.js';
 import * as C from './crm.js';
 import { ACTION_CATALOG, FIELDS, OPERATORS, TRIGGERS, SETTABLE_FIELDS, TEMPLATES } from './automation.js';
@@ -89,14 +89,8 @@ export function crmDashboard({ stats, funnel, pipeline, tasks, activities, workf
   </div>`;
 }
 
-export function runBadge(status) {
-  const map = { success: ['موفق', 'badge-confirmed'], partial: ['نیمه‌موفق', 'badge-pending'], failed: ['ناموفق', 'badge-cancelled'], skipped: ['رد شد', 'badge-default'], dry_run: ['آزمایشی', 'badge-done'] };
-  const [label, cls] = map[status] || [status, 'badge-default'];
-  return badge(label, cls);
-}
-
 // ================= مخاطبین =================
-export function contactsPage({ contacts, q, status, companies, users, csrf, canManage }) {
+export function contactsPage({ contacts, q, status, companies, users, csrf, canManage, unlinkedCustomers = 0 }) {
   const rows = contacts.map(c => `<tr>
     <td><a href="/crm/contacts/${c.id}"><strong>${esc(c.name)}</strong></a><div class="hint">${esc(c.job_title || '')}</div></td>
     <td>${esc(c.company_name || '—')}</td>
@@ -114,7 +108,11 @@ export function contactsPage({ contacts, q, status, companies, users, csrf, canM
       <label class="field"><span>وضعیت</span><select name="status"><option value="">همه</option>${Object.entries(C.CONTACT_STATUS).map(([k, v]) => `<option value="${k}" ${status === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
       <button class="btn secondary" type="submit">فیلتر</button>
       ${canManage ? `<button type="button" class="btn" data-open-modal="new-contact">+ مخاطب جدید</button>` : ''}
-    </form>${body}`)}
+    </form>
+    ${canManage && unlinkedCustomers ? `<form method="post" action="/crm/import-customers" style="margin:0 0 10px" onsubmit="return confirm('${digits(unlinkedCustomers)} مشتری کلینیک هنوز مخاطب CRM ندارند. همه اضافه/پیوند شوند؟')">
+      ${csrfField(csrf)}<button class="btn secondary" type="submit">⬇️ وارد کردن مشتریان کلینیک (${digits(unlinkedCustomers)})</button>
+      <span class="hint" style="margin-inline-start:8px">مخاطب با همان ایمیل به‌جای ساخت تکراری، پیوند می‌شود.</span></form>` : ''}
+    ${body}`)}
   ${canManage ? modal({
     id: 'new-contact', title: 'مخاطب جدید', action: '/crm/contacts/new', csrf, body: `
       <div class="formgrid">

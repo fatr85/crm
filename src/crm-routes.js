@@ -68,9 +68,18 @@ export async function handleCrmRoutes(ctx) {
   }
 
   // ---------- مخاطبین ----------
+  if (pathname === '/crm/import-customers' && req.method === 'POST') {
+    if (!canManage) return ctx.errPage(403, 'دسترسی غیرمجاز', 'این عملیات فقط برای مدیر یا پذیرش است.'), true;
+    const res = C.importClinicCustomers(db, user.id);
+    ctx.audit(db, { actor: user, action: 'crm.import_customers', entityType: 'contacts', ip: ctx.ip, importance: 'medium', after: res });
+    const msg = res.total === 0
+      ? 'همه مشتریان کلینیک از قبل مخاطب CRM داشتند.'
+      : `${digits(res.created)} مخاطب جدید ساخته و ${digits(res.linked)} مورد پیوند شد.`;
+    return flashRedirect(ctx, '/crm/contacts', msg), true;
+  }
   if (pathname === '/crm/contacts') {
     const list = C.listContacts(db, { q: String(q.q || ''), status: String(q.status || ''), companyId: q.company ? Number(q.company) : null });
-    return page(200, 'مخاطبین CRM', VC.contactsPage({ contacts: list, q: String(q.q || ''), status: String(q.status || ''), companies, users, csrf, canManage }), '/crm/contacts'), true;
+    return page(200, 'مخاطبین CRM', VC.contactsPage({ contacts: list, q: String(q.q || ''), status: String(q.status || ''), companies, users, csrf, canManage, unlinkedCustomers: C.countUnlinkedCustomers(db) }), '/crm/contacts'), true;
   }
   if (pathname === '/crm/contacts/new' && req.method === 'POST') {
     if (!canManage) return ctx.errPage(403, 'دسترسی غیرمجاز', 'ثبت مخاطب مجاز نیست.'), true;

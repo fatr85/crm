@@ -137,3 +137,53 @@ test('شاخص‌های CRM محاسبه درست دارند', () => {
   assert.ok(s.winRate >= 0 && s.winRate <= 100);
   assert.ok(s.contacts >= 3);
 });
+
+test('ثبت مشتری کلینیک مخاطب CRM می‌سازد و دکمه وارد کردن، مشتریان قدیمی را پیوند می‌زند', async () => {
+  const before = C.countUnlinkedCustomers(ctx.db);
+  assert.ok(before >= 1, 'داده نمونه مشتری دارد');
+  const email = `auto.contact.${Date.now()}@test.local`;
+  const r = await admin.postForm('/admin/customers/new', {
+    name: 'مشتری خودکار', email, phone: '09120000001', password: 'Passw0rd!', password2: 'Passw0rd!',
+  }, '/admin/customers');
+  assert.equal(r.status, 302, r.text.slice(0, 300));
+  const cust = ctx.db.prepare('SELECT * FROM users WHERE email=?').get(email);
+  assert.ok(cust, 'مشتری ثبت شود');
+  const linked = ctx.db.prepare('SELECT * FROM contacts WHERE customer_id=?').get(cust.id);
+  assert.ok(linked, 'مخاطب خودکار ساخته شود');
+  assert.equal(linked.source, 'clinic');
+  // دکمه وارد کردن برای بقیه مشتریان
+  const imp = await admin.postForm('/crm/import-customers', {}, '/crm/contacts');
+  assert.equal(imp.status, 302);
+  assert.equal(C.countUnlinkedCustomers(ctx.db), 0, 'همه مشتریان مخاطب دارند');
+  // اجرای دوباره چیزی نمی‌سازد
+  const contactsBefore = ctx.db.prepare('SELECT COUNT(*) c FROM contacts').get().c;
+  const again = await admin.postForm('/crm/import-customers', {}, '/crm/contacts');
+  assert.equal(again.status, 302);
+  assert.equal(ctx.db.prepare('SELECT COUNT(*) c FROM contacts').get().c, contactsBefore);
+});
+
+test('تنظیمات CRM: واحد پول، قیف پیش‌فرض و کلید اتوماسیون ذخیره می‌شوند', async () => {
+  const p = C.defaultPipeline(ctx.db);
+  const r = await admin.postForm('/admin/settings', {
+    crm_currency: 'IRR', crm_currency_label: 'ریال ایران', crm_default_pipeline: String(p.id),
+    crm_workflows_enabled: '1', crm_auto_contact: '1', clinic_name: 'کلینیک آزمون',
+  }, '/admin/settings');
+  assert.equal(r.status, 302);
+  const s = ctx.db.prepare("SELECT key,value FROM settings WHERE key IN ('crm_currency','crm_currency_label','crm_default_pipeline','crm_workflows_enabled','crm_auto_contact')").all();
+  const map = Object.fromEntries(s.map(x => [x.key, x.value]));
+  assert.equal(map.crm_currency, 'IRR');
+  assert.equal(map.crm_currency_label, 'ریال ایران');
+  assert.equal(map.crm_default_pipeline, String(p.id));
+  assert.equal(map.crm_workflows_enabled, '1');
+  assert.equal(map.crm_auto_contact, '1');
+  // مقدار نامعتبر واحد پول نادیده گرفته می‌شود (مقدار قبلی حفظ می‌شود)
+  await admin.postForm('/admin/settings', { crm_currency: 'BTC', clinic_name: 'کلینیک آزمون' }, '/admin/settings');
+  assert.equal(ctx.db.prepare("SELECT value FROM settings WHERE key='crm_currency'").get().value, 'IRR');
+  // صفحه تنظیمات بخش CRM را نشان می‌دهد
+  const page = await admin.req('GET', '/admin/settings');
+  assert.match(page.text, /CRM و اتوماسیون/);
+  assert.match(page.text, /name="crm_auto_contact"/);
+  assert.match(page.text, /name="crm_currency"/);
+  // بازگردانی تنظیمات پیش‌فرض برای تست‌های بعدی
+  ctx.db.prepare("UPDATE settings SET value='IRT' WHERE key='crm_currency'").run();
+});

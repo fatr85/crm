@@ -213,6 +213,53 @@ export function createContact(db, data, actorId = null) {
   return id;
 }
 
+// پیوند مشتری کلینیک به مخاطب CRM: اگر مخاطبی با همان ایمیل باشد فقط پیوند می‌خورد،
+// وگرنه مخاطب جدید با منبع «پذیرش کلینیک» ساخته می‌شود. بازگشتی: { id, created } یا null.
+export function linkCustomerContact(db, customer, actorId = null) {
+  const cid = Number(customer?.id);
+  if (!cid) return null;
+  const existing = db.prepare('SELECT id FROM contacts WHERE customer_id=? AND deleted_at IS NULL').get(cid);
+  if (existing) return { id: existing.id, created: false };
+  const email = normalizeEmail(customer.email);
+  const byEmail = email ? db.prepare('SELECT id, customer_id FROM contacts WHERE email=? AND deleted_at IS NULL').get(email) : null;
+  if (byEmail) {
+    if (!byEmail.customer_id) {
+      db.prepare('UPDATE contacts SET customer_id=?, updated_at=? WHERE id=?').run(cid, nowIso(), byEmail.id);
+      addActivity(db, { entityType: 'contact', entityId: byEmail.id, kind: 'system', body: 'به مشتری کلینیک پیوند شد.', actorId });
+    }
+    return { id: byEmail.id, created: false };
+  }
+  try {
+    const id = createContact(db, {
+      name: customer.name || `مشتری #${cid}`, email: customer.email || '', phone: customer.phone || '',
+      source: 'clinic', status: 'active', customer_id: cid, notes: 'ایجاد خودکار از پرونده مشتری کلینیک',
+    }, actorId);
+    return { id, created: true };
+  } catch (e) {
+    if (e instanceof CrmError) return null;   // مثلاً ایمیل تکراری/نامعتبر: نباید جریان پذیرش را بشکند
+    throw e;
+  }
+}
+
+// واردکردن مشتریان بدون مخاطب به CRM (اکشن دستی مدیر). بازگشتی: { total, created, linked }
+export function importClinicCustomers(db, actorId = null) {
+  const rows = db.prepare(`SELECT u.id, u.name, u.email, u.phone FROM users u
+    WHERE u.role='customer' AND u.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM contacts c WHERE c.customer_id=u.id AND c.deleted_at IS NULL)
+    ORDER BY u.id`).all();
+  let created = 0, linked = 0;
+  for (const row of rows) {
+    const res = linkCustomerContact(db, row, actorId);
+    if (res) { if (res.created) created++; else linked++; }
+  }
+  return { total: rows.length, created, linked };
+}
+
+export function countUnlinkedCustomers(db) {
+  return db.prepare(`SELECT COUNT(*) c FROM users u WHERE u.role='customer' AND u.deleted_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM contacts c WHERE c.customer_id=u.id AND c.deleted_at IS NULL)`).get().c;
+}
+
 export function updateContact(db, id, data, actorId = null) {
   const cur = db.prepare('SELECT * FROM contacts WHERE id=? AND deleted_at IS NULL').get(Number(id));
   if (!cur) throw new CrmError('مخاطب یافت نشد.', 404);

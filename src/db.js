@@ -416,7 +416,7 @@ export const DEFAULT_SETTINGS = {
   messenger_type: 'telegram', messenger_token_enc: '', messenger_chat_id: '',
   business_type: 'clinic',
   crm_currency: 'IRT', crm_currency_label: 'تومان',
-  crm_default_pipeline: '', crm_workflows_enabled: '1',
+  crm_default_pipeline: '', crm_workflows_enabled: '1', crm_auto_contact: '1',
   install_completed_at: '',
   installed: '0',
 };

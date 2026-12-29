@@ -13,6 +13,18 @@ export function animalBadge(isVisited) {
     ? '<span class="badge badge-visited">✓ ویزیت‌شده</span>'
     : '<span class="badge badge-unvisited">● ویزیت‌نشده</span>';
 }
+
+// نشان وضعیت اجرای اتوماسیون (مشترک بین داشبورد CRM و صفحات اتوماسیون)
+export function runBadge(status) {
+  const map = {
+    success: ['موفق', 'badge-confirmed'], partial: ['نیمه‌موفق', 'badge-pending'],
+    failed: ['ناموفق', 'badge-cancelled'], skipped: ['رد شد', 'badge-default'],
+    dry_run: ['آزمایشی', 'badge-done'], queued: ['در صف', 'badge-pending'],
+  };
+  const [label, cls] = map[status] || [status, 'badge-default'];
+  return `<span class="badge ${cls}">${esc(label)}</span>`;
+}
+
 export function emptyState(title, hint = '') {
   return `<div class="empty"><div class="empty-icon" aria-hidden="true">🐾</div><strong>${esc(title)}</strong>${hint ? `<p>${esc(hint)}</p>` : ''}</div>`;
 }

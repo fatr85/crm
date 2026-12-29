@@ -1,6 +1,6 @@
 // نماهای اتوماسیون (فهرست، بیلدر ورک‌فلو، تاریخچه اجرا، قالب‌ها) و ویزارد نصب چندمرحله‌ای.
 import { esc } from './util.js';
-import { csrfField, emptyState, field, input, textarea, select } from './ui.js';
+import { csrfField, emptyState, field, input, textarea, select, runBadge } from './ui.js';
 import { fmtJalali, digits, jalaliInputValue } from './time.js';
 import * as C from './crm.js';
 import {
@@ -11,14 +11,6 @@ import { STEPS, BUSINESS_TYPES, summarize } from './install-wizard.js';
 const fmtDate = (iso) => (iso ? fmtJalali(iso, { withTime: true }) : '—');
 const badge = (text, cls = 'badge-default') => `<span class="badge ${cls}">${esc(text)}</span>`;
 const card = (title, body, extra = '') => `<section class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2 class="section" style="margin:0">${esc(title)}</h2>${extra}</div>${body}</section>`;
-export function runBadge(status) {
-  const map = {
-    success: ['موفق', 'badge-confirmed'], partial: ['نیمه‌موفق', 'badge-pending'],
-    failed: ['ناموفق', 'badge-cancelled'], skipped: ['رد شد', 'badge-default'], dry_run: ['آزمایشی', 'badge-done'],
-  };
-  const [label, cls] = map[status] || [status, 'badge-default'];
-  return badge(label, cls);
-}
 function countJson(str) {
   try { const v = JSON.parse(str || '[]'); return Array.isArray(v) ? v.length : 0; } catch { return 0; }
 }

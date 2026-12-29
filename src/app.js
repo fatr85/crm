@@ -611,6 +611,10 @@ export function createApp({ db, dbPath }) {
           db.prepare('INSERT OR IGNORE INTO customer_profiles(user_id,national_code,address,notes) VALUES(?,?,?,?)').run(cid, v.national_code, v.address, v.notes);
           if (v.daily_limit !== null || v.weekly_limit !== null) db.prepare('INSERT INTO booking_limits(user_id,daily_limit,weekly_limit) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET daily_limit=excluded.daily_limit, weekly_limit=excluded.weekly_limit').run(cid, v.daily_limit, v.weekly_limit);
           audit(db, { actor: user, action: 'customer.create', entityType: 'user', entityId: cid, ip, after: { name: v.name, email: v.email } });
+          if (s.crm_auto_contact === '1') {
+            try { CRM.linkCustomerContact(db, { id: cid, name: v.name, email: v.email, phone: v.phone }, user.id); }
+            catch (e) { console.error('auto contact link failed', e.message); }
+          }
           await emitAutomation('customer', 'created', cid);
           return redirect(`/admin/customers/${cid}?ok=` + encodeURIComponent(`مشتری ثبت شد. رمز ورود موقت: ${v.generatedPassword || ''}`));
         }
@@ -810,10 +814,19 @@ export function createApp({ db, dbPath }) {
             setSetting(db, 'backup_enabled', form.backup_enabled ? '1' : '0', user.id);
             setSetting(db, 'backup_encrypt', form.backup_encrypt ? '1' : '0', user.id);
             setSetting(db, 'messenger_type', form.messenger_type === 'bale' ? 'bale' : 'telegram', user.id);
+            if (form.crm_currency !== undefined && CRM.CURRENCIES[form.crm_currency]) setSetting(db, 'crm_currency', form.crm_currency, user.id);
+            if (form.crm_currency_label !== undefined) setSetting(db, 'crm_currency_label', String(form.crm_currency_label).slice(0, 20), user.id);
+            setSetting(db, 'crm_workflows_enabled', form.crm_workflows_enabled ? '1' : '0', user.id);
+            setSetting(db, 'crm_auto_contact', form.crm_auto_contact ? '1' : '0', user.id);
+            if (form.crm_default_pipeline !== undefined) {
+              const dp = String(form.crm_default_pipeline || '');
+              const validDp = dp && db.prepare('SELECT id FROM pipelines WHERE id=?').get(Number(dp)) ? dp : '';
+              setSetting(db, 'crm_default_pipeline', validDp, user.id);
+            }
             if (form.messenger_token) setSetting(db, 'messenger_token_enc', encryptText(String(form.messenger_token).trim()), user.id, true);
             if (files.logo?.data?.length) {
               const v = validateUpload(files.logo);
-              if (!v.ok) return page(400, 'تنظیمات', V.settingsPage({ csrf, s: getSettings(db), maskedToken: BK.maskToken(getSettings(db).messenger_token_enc), holidays: holidaysWithNames(), doctors: doctorsList(), error: v.error }), '/admin/settings');
+              if (!v.ok) return page(400, 'تنظیمات', V.settingsPage({ csrf, s: getSettings(db), maskedToken: BK.maskToken(getSettings(db).messenger_token_enc), holidays: holidaysWithNames(), doctors: doctorsList(), pipelines: CRM.listPipelines(db), error: v.error }), '/admin/settings');
               fs.writeFileSync(path.join(uploadsDir, v.name), files.logo.data);
               setSetting(db, 'logo_path', v.name, user.id);
             }
@@ -822,7 +835,7 @@ export function createApp({ db, dbPath }) {
             return redirect('/admin/settings?ok=' + encodeURIComponent('تنظیمات ذخیره شد.'));
           }
           const holidays = holidaysWithNames();
-          return page(200, 'تنظیمات', V.settingsPage({ csrf, s, maskedToken: BK.maskToken(s.messenger_token_enc), holidays, doctors: doctorsList() }), '/admin/settings');
+          return page(200, 'تنظیمات', V.settingsPage({ csrf, s, maskedToken: BK.maskToken(s.messenger_token_enc), holidays, doctors: doctorsList(), pipelines: CRM.listPipelines(db) }), '/admin/settings');
         }
         if (pathname === '/admin/holidays/new' && req.method === 'POST') {
           if (!isAdmin) return errPage(403, 'دسترسی غیرمجاز', '');
