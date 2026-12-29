@@ -38,6 +38,42 @@
 - `GET /animals/:id/photo`: فقط مالک/پزشک مرتبط/مدیر/پذیرش؛ `Cache-Control: private, no-store`.
 - `POST /admin/backups/create`: `encrypt=1` و/یا `send=1`. دانلود: `GET /admin/backups/download?name=clinic-backup-...` (فقط مدیر).
 
+## اکشن‌ها و ورک‌فلوها (فاز ۰۹ — فقط مدیر)
+
+### پنل اکشن‌ها
+| مسیر | متد | توضیح |
+|---|---|---|
+| `/admin/actions` | GET | فهرست اکشن‌ها + فرم ایجاد + فرم اجرای گروهی |
+| `/admin/actions` | POST | ایجاد اکشن: `name*`, `entity_type*` (`appointment`\|`customer`\|`animal`\|`medical_record`), `effect*` (`transition_status`\|`add_note`\|`notify`\|`assign_doctor`\|`set_flag`), `config_json*` (شیء JSON), `description` |
+| `/admin/actions/:id/toggle` | POST | فعال/غیرفعال کردن اکشن |
+| `/admin/actions/:id/delete` | POST | حذف نرم اکشن |
+| `/admin/actions/run` | GET | فرم اجرای گروهی (`action_id`, `target_ids`) |
+| `/admin/actions/run` | POST | اجرا: `action_id*`, `target_ids` (کاما‌جدا) یا `where_mode` (`pending`\|`confirmed`\|`all`), و `dry_run=1` برای پیش‌نمایش بدون تغییر |
+
+پاسخ اجرا: هدایت به `/admin/actions?ok=...` با خلاصهٔ «انجام شد: N رکورد، ناموفق: M رکورد»؛ در صورت خطا `?err=...` با پیام فارسی.
+
+### پنل ورک‌فلوها
+| مسیر | متد | توضیح |
+|---|---|---|
+| `/admin/workflows` | GET | فهرست ورک‌فلوها + فرم ایجاد + تاریخچهٔ اجرا |
+| `/admin/workflows` | POST | ایجاد: `name*`, `event*`، `conditions_json` (آرایهٔ JSON)، `steps_json*` (آرایهٔ JSON)، `description` |
+| `/admin/workflows/:id/toggle` | POST | فعال/غیرفعال کردن |
+| `/admin/workflows/:id/delete` | POST | حذف نرم (تاریخچهٔ اجرا حفظ می‌شود) |
+
+**رویدادها:** `appointment.created`، `appointment.status_changed`، `appointment.cancelled`، `customer.created`، `customer.updated`، `animal.created`، `medical_record.created`
+
+**شرط:** `{field, op, value}` با `op` ∈ `eq`، `ne`، `in`، `contains`، `gt`، `gte`، `lt`، `lte`، `exists`. همهٔ شرط‌ها با AND ترکیب می‌شوند؛ فهرست خالی یعنی همهٔ رکوردها.
+
+**گام:** `{type, config}` با `type` ∈ `transition_status`، `add_note`، `notify`، `run_action`. گام‌ها به‌ترتیب اجرا می‌شوند؛ خطای یک گام اجرا را `failed` می‌کند ولی عملیات اصلی را نمی‌شکند.
+
+### ویزارد نصب (عمومی، فقط پیش از نصب)
+| مسیر | متد | توضیح |
+|---|---|---|
+| `/install` | GET | ویزارد؛ `?step=env\|database\|clinic\|admin\|done` |
+| `/install` | POST | `step=env` (تأیید بررسی محیط)، `step=database` (`db_path`)، `step=clinic` (`clinic_name*`, `clinic_phone`, `clinic_address`)، `step=admin` (`admin_name*`, `admin_email*`, `admin_password*`, `admin_password2*`, `seed_demo`) |
+
+پس از نصب موفق: `installed=1` + فایل `data/installed.lock` ساخته می‌شود و `/install` به `/login` هدایت می‌شود (اجرای مجدد غیرممکن). پیش از نصب، همهٔ مسیرهای دیگر به `/install` هدایت می‌شوند.
+
 ## وضعیت‌های نوبت
 `pending` (در انتظار تأیید) → `confirmed` (تأییدشده) → `done`/`cancelled`/`no_show`. انتقال‌های خارج از این چرخه رد می‌شوند.
 

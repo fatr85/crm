@@ -29,27 +29,6 @@ ${error ? `<div class="err" role="alert">${esc(error)}</div>` : ''}
 </main></body></html>`;
 }
 
-export function installPage({ settings, error = '' }) {
-  return `<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>نصب سامانه</title><style>body{font-family:'Vazirmatn',Tahoma,sans-serif;background:#f4f6f5;display:flex;justify-content:center;padding:20px;color:#1f2937}
-.card{background:#fff;border-radius:16px;padding:26px;max-width:560px;width:100%}label{display:block;font-size:13px;font-weight:600;margin:10px 0 4px}
-input{width:100%;padding:10px;border:1px solid #e5e7eb;border-radius:10px;font-family:inherit}button{width:100%;padding:12px;background:#0f766e;color:#fff;border:0;border-radius:10px;margin-top:18px;font-family:inherit;cursor:pointer}
-.err{background:#fee2e2;color:#7f1d1d;padding:10px;border-radius:10px}.hint{color:#6b7280;font-size:12px}</style></head>
-<body><main class="card"><h1>🔧 نصب سامانه ${esc(settings?.app_name || '')}</h1>
-<p class="hint">این ویزارد فقط پیش از نصب فعال است و پس از تکمیل با قفل فایل/تنظیم غیرفعال می‌شود. رمز مدیر را قوی انتخاب کنید.</p>
-${error ? `<div class="err" role="alert">${esc(error)}</div>` : ''}
-<form method="post" action="/install">
-<label>نام کلینیک</label><input name="clinic_name" required value="کلینیک دامپزشکی مهر">
-<label>نام مدیر</label><input name="admin_name" required value="مدیر کلینیک">
-<label>ایمیل مدیر</label><input name="admin_email" type="email" required>
-<label>رمز عبور مدیر (حداقل ۸ حرف)</label><input name="admin_password" type="password" required minlength="8">
-<label>تکرار رمز عبور</label><input name="admin_password2" type="password" required minlength="8">
-<label style="font-weight:400"><input type="checkbox" name="seed_demo" value="1" checked style="width:auto"> بارگذاری داده نمونه (گونه‌ها، پزشکان و مشتری نمونه) برای شروع سریع</label>
-<button type="submit">ایجاد کلینیک و مدیر اولیه</button>
-</form></main></body></html>`;
-}
-
-// کارت حیوان (مشترک)
 export function animalCard(a, { detailHref = null, csrf = '', canEdit = false, editModalId = null } = {}) {
   const photo = a.photo_path ? `<img class="photo" src="/animals/${a.id}/photo" alt="عکس ${esc(a.name)}">` : `<div class="photo" style="display:flex;align-items:center;justify-content:center;font-size:52px" aria-hidden="true">🐾</div>`;
   const species = a.species_name || a.species_text || 'نامشخص';

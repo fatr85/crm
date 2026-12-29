@@ -2,6 +2,7 @@
 import { tehranParts, tehranDateStr, fromTehranDateTime, weekStartTehran, addDays } from './time.js';
 import { jalaliToGregorian, gregorianToJalali } from './jalali.js';
 import { audit, notify } from './audit.js';
+import { registerTransition } from './hooks.js';
 
 export class BookingError extends Error {
   constructor(message, code = 422) { super(message); this.code = code; this.statusCode = code; }
@@ -251,3 +252,6 @@ export function cancelSeries(db, settings, { actor, seriesId, ip = '' }) {
   audit(db, { actor, action: 'series.cancel', entityType: 'appointment_series', entityId: seriesId, after: { cancelledCount: n }, ip, importance: 'medium' });
   return n;
 }
+
+// ثبت گذار وضعیت در قلاب مشترک تا اکشن‌ها و ورک‌فلوها از همین مسیر قانونی استفاده کنند
+registerTransition((db, settings, opts) => transitionAppointment(db, settings, opts));

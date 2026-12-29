@@ -82,10 +82,30 @@ test('نصب‌کننده: روی دیتابیس تازه فعال و پس از 
     const c = new Client(base);
     let r = await c.req('GET', '/');
     assert.equal(r.status, 302); assert.match(r.location, /\/install$/);
+    // گام ۱: بررسی محیط
     r = await c.req('GET', '/install');
     assert.equal(r.status, 200); assert.match(r.text, /نصب سامانه/);
-    const tok = await c.csrfFrom('/install');
-    r = await c.req('POST', '/install', { form: { _csrf: tok, clinic_name: 'کلینیک تست نصب', admin_name: 'مدیر نصب', admin_email: 'boss@test.local', admin_password: 'boss12345', admin_password2: 'boss12345' } });
+    let tok = await c.csrfFrom('/install');
+    r = await c.req('POST', '/install', { form: { _csrf: tok, step: 'env' } });
+    assert.equal(r.status, 302, r.text.slice(0, 200));
+    assert.match(r.location, /step=database/);
+    // گام ۲: پایگاه‌داده
+    r = await c.req('GET', '/install?step=database');
+    assert.equal(r.status, 200);
+    tok = await c.csrfFrom('/install?step=database');
+    r = await c.req('POST', '/install', { form: { _csrf: tok, step: 'database' } });
+    assert.equal(r.status, 302); assert.match(r.location, /step=clinic/);
+    // گام ۳: اطلاعات کلینیک
+    r = await c.req('GET', '/install?step=clinic');
+    assert.equal(r.status, 200);
+    tok = await c.csrfFrom('/install?step=clinic');
+    r = await c.req('POST', '/install', { form: { _csrf: tok, step: 'clinic', clinic_name: 'کلینیک تست نصب' } });
+    assert.equal(r.status, 302);
+    // گام ۴: ساخت حساب مدیر
+    r = await c.req('GET', '/install?step=admin');
+    assert.equal(r.status, 200);
+    tok = await c.csrfFrom('/install?step=admin');
+    r = await c.req('POST', '/install', { form: { _csrf: tok, step: 'admin', clinic_name: 'کلینیک تست نصب', admin_name: 'مدیر نصب', admin_email: 'boss@test.local', admin_password: 'boss12345', admin_password2: 'boss12345' } });
     assert.equal(r.status, 302, r.text.slice(0, 200));
     assert.equal(getSettings(db).installed, '1');
     const boss = userByEmail(db, 'boss@test.local');

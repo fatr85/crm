@@ -226,6 +226,49 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, is_read);
+
+-- ---------- اکشن‌ها (کتابخانه اکشن قابل تعریف توسط مدیر) ----------
+CREATE TABLE IF NOT EXISTS actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  entity_type TEXT NOT NULL CHECK (entity_type IN ('appointment','customer','animal','medical_record')),
+  effect TEXT NOT NULL CHECK (effect IN ('transition_status','add_note','notify','assign_doctor','set_flag')),
+  config_json TEXT NOT NULL DEFAULT '{}',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER, deleted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_actions_active ON actions(is_active, deleted_at);
+
+-- ---------- ورک‌فلوها (قواعد خودکار) ----------
+CREATE TABLE IF NOT EXISTS workflows (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  event TEXT NOT NULL,
+  conditions_json TEXT NOT NULL DEFAULT '[]',
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER, deleted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workflows_event ON workflows(event, is_active, deleted_at);
+
+-- ---------- تاریخچهٔ اجرای ورک‌فلو ----------
+CREATE TABLE IF NOT EXISTS workflow_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  workflow_id INTEGER NOT NULL,
+  workflow_name TEXT DEFAULT '',
+  event TEXT DEFAULT '',
+  entity_type TEXT DEFAULT '', entity_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'success' CHECK (status IN ('success','failed','skipped')),
+  error TEXT DEFAULT '',
+  actor_id INTEGER, ip TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_wfruns_wf ON workflow_runs(workflow_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_wfruns_entity ON workflow_runs(entity_type, entity_id);
 `;
 
 export const DEFAULT_SETTINGS = {

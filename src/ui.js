@@ -46,6 +46,7 @@ export function layout({ settings, user, title, body, active = '', csrf = '', no
     menu.push(
       ['/admin', 'داشبورد', '🏠'], ['/admin/customers', 'مشتریان', '👥'], ['/admin/doctors', 'پزشکان', '🩺'],
       ['/admin/animals', 'حیوانات', '🐾'], ['/admin/calendar', 'تقویم کلینیک', '📅'],
+      ['/admin/actions', 'اکشن‌ها', '⚡'], ['/admin/workflows', 'ورک‌فلوها', '🔁'],
       ['/admin/reports', 'گزارش‌ها', '📊'], ['/admin/monitoring', 'مانیتورینگ و ممیزی', '🔎'],
       ['/admin/backups', 'بکاپ', '💾'], ['/admin/settings', 'تنظیمات', '⚙️'],
     );
