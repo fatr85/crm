@@ -1,0 +1,12 @@
+node_modules/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.db-journal
+data/installed.lock
+data/backups/*
+!data/backups/.gitkeep
+data/uploads/*
+!data/uploads/.gitkeep
+.env
+*.log
